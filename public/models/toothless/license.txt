@@ -1,0 +1,11 @@
+Model Information:
+* title:	Toothless the Talking Dragon
+* source:	https://sketchfab.com/3d-models/toothless-the-talking-dragon-d4712e864cc6463c889b61e088d701ab
+* author:	donmcdonough (https://sketchfab.com/donmcdonough)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Toothless the Talking Dragon" (https://sketchfab.com/3d-models/toothless-the-talking-dragon-d4712e864cc6463c889b61e088d701ab) by donmcdonough (https://sketchfab.com/donmcdonough) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
