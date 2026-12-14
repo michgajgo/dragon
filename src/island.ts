@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { asset } from "./asset";
 import { fbm, noise3, smoothstepJS, mulberry } from "./noise";
 import { surfaceNets, type MeshData } from "./mesher";
 import { angDiff, archSDF, bladeSDF, columnSDF, makeCoast, terrace, type SDF } from "./terrain";
@@ -137,9 +138,9 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
       return t;
     };
     groundTex = {
-      tGrass: { value: tex("/textures/grass/grass_diff.jpg", true) },
-      tGrassN: { value: tex("/textures/grass/grass_nor_gl.jpg", false) },
-      tFoam: { value: tex("/textures/waternormals.jpg", false) },
+      tGrass: { value: tex(asset("/textures/grass/grass_diff.jpg"), true) },
+      tGrassN: { value: tex(asset("/textures/grass/grass_nor_gl.jpg"), false) },
+      tFoam: { value: tex(asset("/textures/waternormals.jpg"), false) },
     };
   }
   const uniforms = { ...rockTex, ...groundTex, uTime: time, uMoss: { value: moss }, uAppear: appear };
@@ -286,7 +287,7 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
 let fallShared: { mat: THREE.ShaderMaterial; mist: THREE.Texture } | null = null;
 function fallMaterial(sink: string, time: { value: number }, fog: THREE.FogExp2, haze: string) {
   if (fallShared) return fallShared;
-  const noise = new THREE.TextureLoader().load("/textures/waternormals.jpg");
+  const noise = new THREE.TextureLoader().load(asset("/textures/waternormals.jpg"));
   noise.wrapS = noise.wrapT = THREE.RepeatWrapping;
   const mat = new THREE.ShaderMaterial({
     transparent: true,

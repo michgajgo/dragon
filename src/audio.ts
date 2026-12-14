@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { asset } from "./asset";
 
 // Spatial sound, all synthesized: wind and sea beds around the listener, and one-shots (wingbeats,
 // plasma, splashes, impacts) placed in 3D with HRTF panning so they come from where they happen.
@@ -63,7 +64,7 @@ export class Sound {
     this.verbIn.gain.value = 0.5;
     this.verbIn.connect(this.verb).connect(this.master);
 
-    this.music = new Audio("/audio/theme.mp3");
+    this.music = new Audio(asset("/audio/theme.mp3"));
     this.music.loop = true;
     this.music.preload = "auto";
     this.music.setAttribute("playsinline", "");

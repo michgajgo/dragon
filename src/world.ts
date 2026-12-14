@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { asset } from "./asset";
 import type { Sky } from "three/examples/jsm/objects/Sky.js";
 import { createSunsetSky, installHazeFog } from "./sky";
 import { createOcean, waveHeightGLSL, waveUniform } from "./ocean";
@@ -199,9 +200,9 @@ export function rockTextures() {
     return t;
   };
   rockTex = {
-    tAlb: { value: tex("/textures/rock/rock_diff.jpg", true) },
-    tNor: { value: tex("/textures/rock/rock_nor_gl.jpg", false) },
-    tArm: { value: tex("/textures/rock/rock_arm.jpg", false) },
+    tAlb: { value: tex(asset("/textures/rock/rock_diff.jpg"), true) },
+    tNor: { value: tex(asset("/textures/rock/rock_nor_gl.jpg"), false) },
+    tArm: { value: tex(asset("/textures/rock/rock_arm.jpg"), false) },
   };
   return rockTex;
 }
@@ -381,7 +382,7 @@ function makeRocks(scene: THREE.Scene, island: Island) {
   const rockMatrix = rocks.map(() => new THREE.Matrix4());
 
   // Foam ring where each stack meets the water, riding the swell
-  const noise = new THREE.TextureLoader().load("/textures/waternormals.jpg");
+  const noise = new THREE.TextureLoader().load(asset("/textures/waternormals.jpg"));
   noise.wrapS = noise.wrapT = THREE.RepeatWrapping;
   const foamMat = new THREE.ShaderMaterial({
     transparent: true,

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { asset } from "./asset";
 
 // Open-ocean surface: Gerstner swell in the vertex shader, scrolling detail normals, sky reflection
 // with Fresnel, sun glitter, light scattering through the crests, foam and a seamless horizon.
@@ -173,7 +174,7 @@ void main() {
 `;
 
 export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
-  const normals = new THREE.TextureLoader().load("/textures/waternormals.jpg");
+  const normals = new THREE.TextureLoader().load(asset("/textures/waternormals.jpg"));
   normals.wrapS = normals.wrapT = THREE.RepeatWrapping;
   normals.anisotropy = 8;
 

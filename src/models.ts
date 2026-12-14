@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { asset } from "./asset";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 type BoneRig = { bone: THREE.Bone; rest: THREE.Quaternion };
@@ -156,7 +157,7 @@ function turn(rig: BoneRig | undefined, rootQ: THREE.Quaternion, axis: THREE.Vec
 }
 
 export async function loadDragon(onProgress: (p: number) => void): Promise<Dragon> {
-  const model = await load("/models/toothless/scene.gltf", onProgress);
+  const model = await load(asset("/models/toothless/scene.gltf"), onProgress);
   model.updateMatrixWorld(true);
 
   const bones = new Map<string, BoneRig>();
@@ -355,7 +356,7 @@ const qAxis = (x: number, y: number, z: number, deg: number) =>
   new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z), THREE.MathUtils.degToRad(deg));
 
 export async function loadRider(onProgress: (p: number) => void) {
-  const model = await load("/models/hiccup/scene.gltf", onProgress);
+  const model = await load(asset("/models/hiccup/scene.gltf"), onProgress);
   let mesh: THREE.Mesh | undefined;
   model.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) mesh = o as THREE.Mesh;
@@ -383,7 +384,7 @@ export async function loadRider(onProgress: (p: number) => void) {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   // The file uses a spec-gloss material three.js no longer reads, so apply its texture directly.
-  const tex = await retry(() => new THREE.TextureLoader().loadAsync("/models/hiccup/textures/HiccupTeen_diffuse.png"));
+  const tex = await retry(() => new THREE.TextureLoader().loadAsync(asset("/models/hiccup/textures/HiccupTeen_diffuse.png")));
   tex.flipY = false;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
