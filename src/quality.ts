@@ -6,9 +6,9 @@ const MAX_TARGET = 240;
 export class Quality {
   fps = 0;
   refresh = 60;
-  ratio: number;
-  private maxRatio: number;
-  private minRatio: number;
+  ratio = 0;
+  private maxRatio = 2;
+  private minRatio = 0.75;
   private last = 0;
   private frames = 0;
   private windowStart = 0;
@@ -19,12 +19,17 @@ export class Quality {
   private lastUp = -1e9;
   private active = false;
 
-  constructor(private apply: (ratio: number) => void, private fixed = 0) {
-    const dpr = window.devicePixelRatio || 1;
-    this.maxRatio = Math.min(dpr, 2);
+  constructor(private apply: (ratio: number) => void, private fixed = 0, private pixelBudget = Infinity) {
+    this.resize();
+  }
+
+  /** Apply the screen budget before allocating the first HDR buffer, also on rotation. */
+  resize() {
+    const pixels = Math.max(1, window.innerWidth * window.innerHeight);
+    this.maxRatio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(this.pixelBudget / pixels));
     this.minRatio = Math.min(0.75, this.maxRatio);
-    this.ratio = fixed || Math.min(dpr, 1.5);
-    apply(this.ratio);
+    this.ratio = this.fixed || Math.min(this.maxRatio, Math.max(this.minRatio, this.ratio || 1.5));
+    this.apply(this.ratio);
   }
 
   /** Start adapting once loading hitches are over. */
@@ -79,7 +84,7 @@ export class Quality {
   }
 
   private set(r: number, now: number) {
-    r = Math.round(r * 100) / 100;
+    r = Math.min(this.maxRatio, Math.max(this.minRatio, Math.round(r * 100) / 100));
     if (r === this.ratio) return;
     this.ratio = r;
     this.lastChange = now;

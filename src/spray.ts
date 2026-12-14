@@ -178,13 +178,14 @@ const _side = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
 
 export class Spray {
-  mesh: THREE.Mesh;
+  mesh: THREE.Mesh<THREE.InstancedBufferGeometry>;
   time = 0;
   private start: THREE.InstancedBufferAttribute;
   private vel: THREE.InstancedBufferAttribute;
   private info: THREE.InstancedBufferAttribute;
   private seed: THREE.InstancedBufferAttribute;
   private next = 0;
+  private expires = 0;
   private dirtyFrom = 0;
   private dirtyCount = 0;
   private carry = new Map<string, number>();
@@ -210,9 +211,10 @@ export class Spray {
     geo.setAttribute("aVel", this.vel);
     geo.setAttribute("aInfo", this.info);
     geo.setAttribute("aSeed", this.seed);
-    geo.instanceCount = MAX;
+    geo.instanceCount = 0;
 
     this.material = new THREE.ShaderMaterial({
+      name:'spray',
       vertexShader: vertex,
       fragmentShader: fragment,
       side: THREE.DoubleSide,
@@ -238,6 +240,8 @@ export class Spray {
 
   private emit(kind: number, x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number) {
     const i = this.next;
+    this.expires = Math.max(this.expires, this.time + life);
+    this.mesh.geometry.instanceCount = Math.max(this.mesh.geometry.instanceCount, i + 1);
     this.next = (this.next + 1) % MAX;
     this.start.setXYZ(i, x, y, z);
     this.vel.setXYZ(i, vx, vy, vz);
@@ -346,9 +350,31 @@ export class Spray {
     }
   }
 
+  /** Water running off something that just came out of the sea: drops shed along a to b, left behind as they fall. */
+  drip(key: string, a: THREE.Vector3, b: THREE.Vector3, vel: THREE.Vector3, perSecond: number, dt: number) {
+    const n = this.count(key, perSecond, dt);
+    for (let k = 0; k < n; k++) {
+      const f = Math.random();
+      const keep = rand(0.3, 0.7);
+      this.emit(
+        DROP,
+        a.x + (b.x - a.x) * f,
+        a.y + (b.y - a.y) * f - 0.15,
+        a.z + (b.z - a.z) * f,
+        vel.x * keep + rand(-0.5, 0.5),
+        vel.y * keep - rand(0.5, 2),
+        vel.z * keep + rand(-0.5, 0.5),
+        rand(0.9, 1.6),
+        rand(0.035, 0.08),
+      );
+    }
+  }
+
   /** Upload this frame's new particles and advance the clock. */
   flush() {
     this.material.uniforms.uTime.value = this.time;
+    this.mesh.visible = this.time < this.expires;
+    if (!this.mesh.visible) this.next = this.mesh.geometry.instanceCount = 0;
     if (this.dirtyCount === 0) return;
     const from = this.dirtyFrom;
     const n = this.dirtyCount;

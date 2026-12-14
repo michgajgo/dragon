@@ -6,14 +6,14 @@ import { Sky } from "three/examples/jsm/objects/Sky.js";
 // dusky away from it), so islands sink into the haze instead of into a flat grey.
 
 export const SUNSET = {
-  elevation: 3.2,
-  azimuth: 152,
-  turbidity: 7.5,
-  rayleigh: 2.4,
-  mieCoefficient: 0.0065,
+  elevation: 5.8,
+  azimuth: 86,
+  turbidity: 5.3,
+  rayleigh: 2.56,
+  mieCoefficient: 0.0058,
   mieDirectionalG: 0.88,
   /** the low sun is dim in the sky model; brighten the whole sky */
-  boost: 1.9,
+  boost: 1.08,
 };
 
 function patchSky(sky: Sky) {
@@ -31,7 +31,9 @@ function patchSky(sky: Sky) {
   m.fragmentShader = m.fragmentShader.replace(
     "float sundisk = smoothstep( sunAngularDiameterCos, sunAngularDiameterCos + 0.00002, cosTheta );",
     "float sundisk = smoothstep( 0.99968, 0.99988, cosTheta );",
-  );
+  ).replace('gl_FragColor = vec4( retColor, 1.0 );', `
+    vec3 air = mix(vec3(1.,.811,.695), vec3(.48,.69,.96), smoothstep(.035,.49,direction.y));
+    gl_FragColor = vec4(retColor*air,1.);`);
   const u = m.uniforms;
   u.turbidity.value = SUNSET.turbidity;
   u.rayleigh.value = SUNSET.rayleigh;
@@ -68,7 +70,7 @@ export function skyRadiance(d: THREE.Vector3, s: THREE.Vector3, out = new THREE.
     const tex = (lin + 0.1 * fex) * 0.04 + [0, 0.0003, 0.00075][i];
     rgb[i] = Math.pow(tex, 1 / (1.2 + 1.2 * sunfade));
   }
-  return out.setRGB(rgb[0], rgb[1], rgb[2], THREE.LinearSRGBColorSpace);
+  return out.setRGB(rgb[0], rgb[1]*.811, rgb[2]*.695, THREE.LinearSRGBColorSpace);
 }
 
 const HAZE_STEPS = 16;
@@ -94,6 +96,7 @@ export function createSunsetSky(renderer: THREE.WebGLRenderer) {
   envScene.add(envSky);
   const cubeRT = new THREE.WebGLCubeRenderTarget(512, {
     type: THREE.HalfFloatType,
+    depthBuffer: false,
     generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter,
   });

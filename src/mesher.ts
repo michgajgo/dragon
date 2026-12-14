@@ -82,9 +82,10 @@ export function surfaceNets(sdf: SDF, lo: [number, number, number], hi: [number,
       }
 
   const P = new Float32Array(pos);
-  // smooth normals from the field itself
+  // smooth normals from the field itself, measured over a few cells: finer noise than the mesh can carry
+  // otherwise shades the rock in a regular grid of dimples
   const N = new Float32Array(P.length);
-  const h = cell * 0.5;
+  const h = cell * 1.25;
   for (let q = 0; q < P.length; q += 3) {
     const x = P[q], y = P[q + 1], z = P[q + 2];
     const gx = sdf(x + h, y, z) - sdf(x - h, y, z);

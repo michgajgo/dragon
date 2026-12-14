@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {insideCut} from './erosion';
 import type { Spray } from "./spray";
 import type { Rock } from "./world";
 
@@ -67,6 +68,7 @@ class Particles {
     this.geo = geo;
 
     const mat = new THREE.ShaderMaterial({
+      name:kind,
       transparent: true,
       depthWrite: false,
       blending: kind === "glow" ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -157,6 +159,7 @@ class Particles {
     this.shape[i] = shape;
   }
 
+  clear(){this.n=0;this.update(0);}
   update(dt: number) {
     let w = 0;
     for (let i = 0; i < this.n; i++) {
@@ -251,6 +254,18 @@ const PLASMA: [number, number, number, number] = [1.6, 1.3, 4.2, 1];
 const PLASMA_END: [number, number, number, number] = [0.5, 0.2, 2.4, 0];
 
 export class Blasts {
+  // Travel time is game time: pausing freezes distant sounds, and leaving the flight clears them.
+  private echoes: { at: THREE.Vector3; water: boolean; power: number; remaining: number }[] = [];
+  onBreak:(at:THREE.Vector3,power:number,rock?:Rock)=>void=()=>{};
+  reset(){
+    this.stopCharging();
+    this.echoes.length = 0;
+    this.trailCarry = 0;
+    for(const s of this.shots) this.scene.remove(s.core);
+    this.shots.length=this.glows.length=this.chunks.length=this.chunkMesh.count=0;
+    this.glow.clear();this.smoke.clear();
+    this.lightOwner.fill(null);for(const l of this.lights)l.intensity=0;
+  }
   /** Called when a shot lands: where, on water or not, power, and how far from the listener (for delay). */
   onImpact: (at: THREE.Vector3, onWater: boolean, power: number) => void = () => {};
   /** Camera shake request, 0..1 */
@@ -283,7 +298,7 @@ export class Blasts {
     this.chargeLight = new THREE.PointLight(0x9c84ff, 0, 12, 2);
     scene.add(this.chargeLight);
     this.glow = new Particles(1400, "glow", fogColor, fogDensity);
-    this.smoke = new Particles(420, "smoke", fogColor, fogDensity, puffTexture());
+    this.smoke = new Particles(760, "smoke", fogColor, fogDensity, puffTexture());
     scene.add(this.glow.mesh, this.smoke.mesh);
 
     this.chargeOrb = new THREE.Mesh(
@@ -302,7 +317,7 @@ export class Blasts {
 
     const chunkGeo = new THREE.DodecahedronGeometry(0.5, 0);
     const chunkMat = new THREE.MeshStandardMaterial({ color: 0x4a4540, roughness: 0.95, flatShading: true });
-    this.chunkMesh = new THREE.InstancedMesh(chunkGeo, chunkMat, 80);
+    this.chunkMesh = new THREE.InstancedMesh(chunkGeo, chunkMat, 192);
     this.chunkMesh.count = 0;
     this.chunkMesh.frustumCulled = false;
     this.chunkMesh.castShadow = true;
@@ -421,7 +436,14 @@ export class Blasts {
       this.spray.splash(at, 1.4 + power * 0.9);
     } else {
       // rock chunks: some arc out and splash into the sea
-      const n = Math.floor(10 + power * 14);
+      const n = Math.floor(30 + power * 43);
+      // A heavy, low dust front travels outward before the finer dust lifts off the rim.
+      for(let i=0;i<32;i++) {
+        const a=i*2.4, size=rnd(.65,1.25)*P;
+        v3.set(Math.sin(a),rnd(.08,.5),Math.cos(a));
+        v3b.copy(at).addScaledVector(v3,rnd(2,7)*P);
+        this.smoke.spawn(v3b,v3.multiplyScalar(rnd(9,20)*size),rnd(1.7,4.4),3*size,13*size,[.39,.31,.235,.79],[.54,.48,.41,0],1.2,-.28);
+      }
       for (let i = 0; i < n; i++) {
         const c: Chunk = this.chunks.find((k) => !k.alive) ?? {
           pos: new THREE.Vector3(),
@@ -432,7 +454,7 @@ export class Blasts {
           alive: false,
         };
         if (!c.alive && !this.chunks.includes(c)) {
-          if (this.chunks.length >= 80) break;
+          if (this.chunks.length >= 192) break;
           this.chunks.push(c);
         }
         c.alive = true;
@@ -441,7 +463,7 @@ export class Blasts {
         c.vel.y = Math.abs(c.vel.y) * 0.8 + rnd(2, 10);
         c.rot.set(rnd(0, 6), rnd(0, 6), rnd(0, 6));
         c.spin.set(rnd(-8, 8), rnd(-8, 8), rnd(-8, 8));
-        c.s = rnd(0.3, 1.3) * (0.7 + power * 0.5);
+        c.s = (i%7===0?rnd(1.6,2.85):rnd(.25,1.3)) * (.77+power*.67);
       }
     }
 
@@ -451,6 +473,14 @@ export class Blasts {
   }
 
   update(dt: number, rocks: Rock[], waterAt: (x: number, z: number) => number, solid: (p: THREE.Vector3) => boolean = () => false) {
+    if (dt <= 0) return;
+    for (let i = this.echoes.length - 1; i >= 0; i--) {
+      const echo = this.echoes[i];
+      echo.remaining -= dt;
+      if (echo.remaining > 0) continue;
+      this.onImpact(echo.at, echo.water, echo.power);
+      this.echoes.splice(i, 1);
+    }
     for (let i = this.shots.length - 1; i >= 0; i--) {
       const s = this.shots[i];
       s.life -= dt;
@@ -485,6 +515,7 @@ export class Blasts {
 
       const water = waterAt(p.x, p.z);
       let hit = false;
+      let struck:Rock|undefined;
       let onWater = false;
       if (p.y < water + 0.3) {
         hit = onWater = true;
@@ -493,26 +524,30 @@ export class Blasts {
       if (!hit && solid(p)) {
         // cliffs, the island and the great stacks: step back to just outside the face
         hit = true;
-        for (let k = 0; k < 6 && solid(p); k++) p.lerp(s.last, 0.5);
+        const inner=p.clone();
+        for (let k=0;k<9;k++) {
+          p.lerpVectors(s.last,inner,.5);
+          if(solid(p)) inner.copy(p);else s.last.copy(p);
+        }
       }
       for (const r of rocks) {
         if (hit) break;
         if (p.y < r.height && Math.hypot(p.x - r.pos.x, p.z - r.pos.z) < r.radius * 0.92) {
+          if(r.damaged && insideCut(r.damaged,r.damaged.worldToLocal(v3.copy(p))))continue;
+          struck=r;
           hit = true;
           // put the blast on the rock face, not inside it
           v3.set(p.x - r.pos.x, 0, p.z - r.pos.z).setLength(r.radius * 0.95);
-          p.x = r.pos.x + v3.x;
-          p.z = r.pos.z + v3.z;
+          if(!r.damaged){p.x = r.pos.x + v3.x;p.z = r.pos.z + v3.z;}
         }
       }
       if (hit || s.life <= 0) {
         if (hit) {
+          if(!onWater)this.onBreak(p,s.power,struck);
           this.blast(p, onWater, s.power, s.light);
           const dist = p.distanceTo(this.listener);
           this.onShake(Math.min(1, (0.25 + s.power * 0.6) * Math.min(1, 90 / Math.max(dist, 1))));
-          const at = p.clone();
-          const delay = (dist / SOUND_SPEED) * 1000;
-          setTimeout(() => this.onImpact(at, onWater, s.power), delay);
+          this.echoes.push({ at: p.clone(), water: onWater, power: s.power, remaining: dist / SOUND_SPEED });
         } else this.releaseLight(s.light);
         this.scene.remove(s.core);
         this.shots.splice(i, 1);
@@ -550,6 +585,10 @@ export class Blasts {
       c.rot.y += c.spin.y * dt;
       c.rot.z += c.spin.z * dt;
       const w = waterAt(c.pos.x, c.pos.z);
+      if(c.vel.y<0 && solid(c.pos)) {
+        this.smoke.spawn(c.pos,v3.set(0,2,0),1.2,1,5*c.s,[.35,.29,.25,.65],[.42,.4,.37,0],1,0);
+        c.alive=false;continue;
+      }
       if (c.pos.y < w) {
         c.alive = false;
         if (c.s > 0.8) this.spray.splash(v3.set(c.pos.x, w, c.pos.z), 0.25 * c.s);
@@ -559,7 +598,7 @@ export class Blasts {
         this.smoke.spawn(c.pos, v3.set(0, 0.5, 0), 1.6, 0.6 * c.s, 2.5 * c.s, [0.25, 0.23, 0.22, 0.4], [0.4, 0.38, 0.37, 0], 1, 0);
       }
       this.q.setFromEuler(c.rot);
-      this.m4.compose(c.pos, this.q, v3b.setScalar(c.s));
+      this.m4.compose(c.pos, this.q, v3b.set(c.s*.71,c.s*1.24,c.s));
       this.chunkMesh.setMatrixAt(n++, this.m4);
     }
     this.chunkMesh.count = n;

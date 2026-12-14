@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {insideCut, registerGround} from './erosion';
 import { ISLAND_FIELD, makeWaterfall, rockGeometry, terrainMaterial, type Island, type RockTextures } from "./island";
 import { buildIsland, gridHeight, OUT_AT_SEA, type BuiltIsland, type IslandKind } from "./islandBuild";
 import type { MeshData } from "./mesher";
@@ -20,13 +21,13 @@ const LAYOUT: { kind: IslandKind; seed: number; x: number; z: number }[] = [
   { kind: "highland", seed: 1296, x: -5600, z: -5200 },
 ];
 /** the detailed mesh inside NEAR metres of an island, the light one beyond FAR */
-const NEAR = 2300, FAR = 2600;
+const NEAR = 2900, FAR = 3300;
 /** an island fades into the haze between these distances, so it never pops when it wraps round */
-const FADE_FROM = 4600, FADE_TO = 6200;
+const FADE_FROM = 5100, FADE_TO = 6650;
 /** seconds to come out of the haze once built */
 const BIRTH = 2.5;
 
-type Stack = { cx: number; cz: number; yaw: number; sdf: SDF; radius: number; top: number };
+type Stack = { mesh:THREE.Mesh; cx: number; cz: number; yaw: number; sdf: SDF; radius: number; top: number };
 type Isle = {
   b: BuiltIsland;
   group: THREE.Group;
@@ -49,14 +50,14 @@ export type IsleInfo = {
   falls: { x: number; z: number; nx: number; nz: number; top: number }[];
 };
 
-// the CPU copy of a big mesh is not needed once it is on the GPU
+// Indices are immutable; the elevation and shading buffers are updated on impact.
 function dropArray(this: { array: unknown }) {
   this.array = null;
 }
 function geometry(m: MeshData) {
   const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(m.position, 3).onUpload(dropArray as () => void));
-  g.setAttribute("normal", new THREE.BufferAttribute(m.normal, 3).onUpload(dropArray as () => void));
+  g.setAttribute("position", new THREE.BufferAttribute(m.position, 3));
+  g.setAttribute("normal", new THREE.BufferAttribute(m.normal, 3));
   g.setIndex(new THREE.BufferAttribute(m.index, 1).onUpload(dropArray as () => void));
   g.computeBoundingSphere();
   return g;
@@ -80,6 +81,7 @@ export function createArchipelago(
   const base = home.group.position.clone();
   const isles: Isle[] = [];
   const lastFocus = new THREE.Vector3(base.x, 0, base.z);
+  const travel = home.facing.clone();
 
   const wrap = (g: THREE.Group, focus: THREE.Vector3) => {
     const half = ISLAND_FIELD / 2;
@@ -116,6 +118,7 @@ export function createArchipelago(
     fine.receiveShadow = coarse.receiveShadow = true;
     fine.visible = false;
     group.add(fine, coarse);
+    registerGround(group,b,fine,coarse);
 
     const rockMat = opts.rockMat(appear);
     const stacks: Stack[] = [];
@@ -127,7 +130,7 @@ export function createArchipelago(
       mesh.rotation.y = sp.yaw;
       mesh.receiveShadow = true;
       group.add(mesh);
-      stacks.push({ cx: sp.x, cz: sp.z, yaw: sp.yaw, sdf: sh.sdf, radius: sh.radius, top: sh.top });
+      stacks.push({ mesh,cx: sp.x, cz: sp.z, yaw: sp.yaw, sdf: sh.sdf, radius: sh.radius, top: sh.top });
     }
 
     const look = { sink: opts.sink, time, fog: opts.fog, haze: opts.haze };
@@ -158,16 +161,29 @@ export function createArchipelago(
   };
   try {
     const worker = new Worker(new URL("./islandWorker.ts", import.meta.url), { type: "module" });
+    // Queue only the next job. Aim the preload cone along the current flight path.
+    const requestNext = () => {
+      const target = lastFocus.clone().addScaledVector(travel, 1550);
+      let next=-1, best=Infinity;
+      LAYOUT.forEach((l,i)=>{
+        if(done.has(i)) return;
+        const delta=(d:number)=>d-Math.round(d/ISLAND_FIELD)*ISLAND_FIELD;
+        const dist=Math.hypot(delta(base.x+l.x-target.x),delta(base.z+l.z-target.z));
+        if(dist<best){best=dist;next=i;}
+      });
+      if(next<0) worker.terminate();
+      else worker.postMessage({i:next,kind:LAYOUT[next].kind,seed:LAYOUT[next].seed});
+    };
     worker.onmessage = (e: MessageEvent<{ i: number; island: BuiltIsland }>) => {
       onBuilt(e.data.i, e.data.island);
-      if (done.size === LAYOUT.length) worker.terminate();
+      requestNext();
     };
     worker.onerror = (e) => {
       e.preventDefault();
       worker.terminate();
       setTimeout(buildHere, 500);
     };
-    LAYOUT.forEach((L, i) => worker.postMessage({ i, kind: L.kind, seed: L.seed }));
+    requestNext();
   } catch {
     setTimeout(buildHere, 1500);
   }
@@ -231,6 +247,7 @@ export function createArchipelago(
           const wx = s.group.position.x + st.cx, wz = s.group.position.z + st.cz;
           if (Math.abs(p.x - wx) > st.radius + r || Math.abs(p.z - wz) > st.radius + r || p.y > st.top + r) continue;
           const q = toStack(s, st, p.x, p.y, p.z);
+          if(insideCut(st.mesh,q,r)) continue;
           const qx = q.x, qy = q.y, qz = q.z;
           const d = st.sdf(qx, qy, qz) - 1;
           if (d >= r || r - d <= best) continue;
@@ -256,7 +273,7 @@ export function createArchipelago(
           const wx = s.group.position.x + st.cx, wz = s.group.position.z + st.cz;
           if (Math.abs(p.x - wx) > st.radius || Math.abs(p.z - wz) > st.radius || p.y > st.top) continue;
           const q = toStack(s, st, p.x, p.y, p.z);
-          if (st.sdf(q.x, q.y, q.z) < 1.5) return true;
+          if (!insideCut(st.mesh,q) && st.sdf(q.x, q.y, q.z) < 1.5) return true;
         }
       }
       return false;
@@ -266,8 +283,9 @@ export function createArchipelago(
       for (const s of isles) if (boxDist(s, x, z) < r + 60) return true;
       return false;
     },
-    update(t, focus) {
-      home.update(t, focus);
+    update(t, focus, view) {
+      home.update(t, focus, view);
+      if (focus.distanceToSquared(lastFocus)>.001) travel.subVectors(focus,lastFocus).setY(0).normalize();
       lastFocus.copy(focus);
       time.value = t;
       let moved = home.moved || pendingMove;

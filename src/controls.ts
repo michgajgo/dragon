@@ -19,6 +19,10 @@ export class Controls {
   onTilt: () => void = () => {};
   /** Off on the title screen and while paused. */
   enabled = false;
+  /** On foot: the joystick is always on screen and it walks instead of steering. */
+  walking = false;
+  /** walking direction, each -1..1: x to the right of the view, y away from it */
+  move = { x: 0, y: 0 };
 
   mode: SteerMode = "auto";
   /** 0 = calm (needs a big tilt), 1 = sharp (a small tilt is enough) */
@@ -79,7 +83,7 @@ export class Controls {
   /** The joystick should be on screen (touch devices only, decided by the page). In auto mode it stays
    * on screen next to tilt and takes over while the thumb is on it. */
   get wantsStick() {
-    return this.mode !== "tilt" || !this.hasTilt;
+    return this.walking || this.mode !== "tilt" || !this.hasTilt;
   }
 
   get looking() {
@@ -159,11 +163,29 @@ export class Controls {
       return r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     };
 
+    const place = () => {
+      const zr = zone.getBoundingClientRect();
+      const r = radius();
+      cx = clamp(cx, zr.left + r + 8, zr.right - r - 8);
+      cy = clamp(cy, zr.top + r + 8, zr.bottom - r - 8);
+      base.style.left = `${cx - zr.left - r}px`;
+      base.style.bottom = `${zr.bottom - cy - r}px`;
+    };
     const move = (x: number, y: number) => {
       const r = radius();
       let dx = (x - cx) / (r * 0.8);
       let dy = (y - cy) / (r * 0.8);
-      const m = Math.hypot(dx, dy);
+      let m = Math.hypot(dx, dy);
+      // a thumb that runs well past the ring drags the base along, so turning back needs no long reach
+      if (m > 1.3) {
+        const pull = (m - 1.3) / m;
+        cx += (x - cx) * pull;
+        cy += (y - cy) * pull;
+        place();
+        dx = (x - cx) / (r * 0.8);
+        dy = (y - cy) / (r * 0.8);
+        m = Math.hypot(dx, dy);
+      }
       if (m > 1) {
         dx /= m;
         dy /= m;
@@ -175,12 +197,9 @@ export class Controls {
     const begin = (x: number, y: number) => {
       if (this.stick.id >= 0) return move(x, y);
       this.stick.id = 1;
-      const zr = zone.getBoundingClientRect();
-      const r = radius();
-      cx = clamp(x, zr.left + r + 8, zr.right - r - 8);
-      cy = clamp(y, zr.top + r + 8, zr.bottom - r - 8);
-      base.style.left = `${cx - zr.left - r}px`;
-      base.style.bottom = `${zr.bottom - cy - r}px`;
+      cx = x;
+      cy = y;
+      place();
       zone.classList.add("active");
       move(x, y);
     };
@@ -269,21 +288,21 @@ export class Controls {
       .DeviceOrientationEvent;
     if (!DOE) return;
     if (typeof DOE.requestPermission === "function") {
-      this.tiltNeedsTap = matchMedia("(pointer: coarse)").matches;
+      this.tiltNeedsTap = navigator.maxTouchPoints>0 || matchMedia("(any-pointer: coarse)").matches;
       return;
     }
     this.listen();
   }
 
   /** Call from a tap (pointerup / touchend) on iOS. */
-  async requestTilt() {
-    if (!this.tiltNeedsTap) return;
+  async requestTilt(explicit=false) {
+    if (!this.tiltNeedsTap && !(explicit && !this.listening)) return;
     this.tiltNeedsTap = false;
     const DOE = (window as unknown as { DeviceOrientationEvent?: { requestPermission?: () => Promise<string> } })
       .DeviceOrientationEvent;
     try {
       const r = await DOE?.requestPermission?.();
-      if (r === "granted") this.listen();
+      if (r === "granted" || (DOE && !DOE.requestPermission)) this.listen();
     } catch {
       /* declined: keep the joystick */
     }
@@ -311,8 +330,14 @@ export class Controls {
     const ang = (screen.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 0) * DEG;
     const sx = dx * Math.cos(ang) - dy * Math.sin(ang);
     const sy = dx * Math.sin(ang) + dy * Math.cos(ang);
-    this.rawRoll = Math.asin(clamp(sx, -1, 1));
-    this.rawPitch = Math.atan2(dz, -sy);
+    // Held up in front of you, turning the tablet like a steering wheel steers by the wheel's own angle and
+    // leaves climb and dive alone, however far back the screen is tipped; lying flat it steers by tipping
+    // a side down. Between the two the readings blend.
+    const up = smoothstep(0.25, 0.6, -sy);
+    const side = Math.asin(clamp(sx, -1, 1));
+    const wheel = Math.atan2(sx, Math.max(1e-3, -sy));
+    this.rawRoll = side + (wheel - side) * up;
+    this.rawPitch = Math.atan2(dz, -sy + (Math.hypot(sx, sy) + sy) * up);
     if (!this.gotSample) {
       this.gotSample = true;
       this.hasTilt = true;
@@ -333,7 +358,8 @@ export class Controls {
       const dr = this.rawRoll - this.fRoll;
       const cut = (d: number) => 1 - Math.exp(-dt * (4 + 70 * Math.min(1, Math.abs(d) / (12 * DEG))));
       this.fRoll += dr * cut(dr);
-      this.fPitch += dp * cut(dp);
+      // Damp tiny sensor noise while passing a deliberate change of pitch promptly.
+      this.fPitch += dp * (1-Math.exp(-dt*(9+57*smoothstep(.32,6,Math.abs(dp)/DEG))));
     }
 
     if (this.usingTilt) {
@@ -342,12 +368,12 @@ export class Controls {
       let dp = this.fPitch - this.neutralPitch;
       if (dp > Math.PI) dp -= Math.PI * 2;
       if (dp < -Math.PI) dp += Math.PI * 2;
-      p = shape(clamp(dp / (range * 0.9), -1, 1));
+      p = pitchCurve(dp / (range * 0.76),.033);
     }
 
     if (this.stick.id >= 0) {
-      r = shape(this.stick.x);
-      p = shape(this.stick.y);
+      r = shape(this.stick.x, 0.07);
+      p = pitchCurve(this.stick.y, .042);
     }
 
     // keys ramp in so a short press is a small correction
@@ -360,12 +386,29 @@ export class Controls {
     if (kx || Math.abs(this.keyAxis.x) > 0.02) r = this.keyAxis.x;
     if (ky || Math.abs(this.keyAxis.y) > 0.02) p = this.keyAxis.y;
 
+    // walking takes the stick or the keys as they are: no tilt, no ramp, no inverting
+    let mx = 0;
+    let my = 0;
+    if (this.stick.id >= 0) {
+      mx = this.stick.x;
+      my = this.stick.y;
+    }
+    if (kx || ky) {
+      mx = kx / Math.hypot(kx, ky);
+      my = ky / Math.hypot(kx, ky);
+    }
+    const ml = Math.hypot(mx, my);
+    if (ml < 0.1 || !this.enabled) mx = my = 0;
+    this.move.x = mx;
+    this.move.y = my;
+
     if (this.invert) p = -p;
-    if (!this.enabled) r = p = 0;
+    if (!this.enabled || this.walking) r = p = 0;
 
     const s = 1 - Math.exp(-dt * 9);
     this.roll += (r - this.roll) * s;
-    this.pitch += (p - this.pitch) * s;
+    const response = p*this.pitch<0 ? 24 : Math.abs(p)<.015 ? 21 : 15;
+    this.pitch += (p - this.pitch) * (1-Math.exp(-dt*response));
 
     // the view drifts back behind the dragon a few seconds after you let go
     if (!this.looking && performance.now() - this.lastLook > LOOK_HOLD_MS) {
@@ -381,8 +424,18 @@ export class Controls {
   keyFire() {
     return this.enabled && this.keys.has("KeyF");
   }
+  keyJump() {
+    return this.enabled && this.keys.has("Space");
+  }
+  keyRun() {
+    return this.enabled && (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"));
+  }
 }
 
+function smoothstep(e0: number, e1: number, x: number) {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
 function clamp(v: number, a: number, b: number) {
   return Math.min(b, Math.max(a, v));
 }
@@ -390,9 +443,13 @@ function lerp(a: number, b: number, t: number) {
   return a + (b - a) * t;
 }
 /** Small dead zone, then a soft curve: fine near the centre, full authority at the edge. */
-function shape(v: number) {
+function pitchCurve(v:number,dead:number) {
+  const x=clamp((Math.abs(v)-dead)/(1-dead),0,1);
+  return Math.sign(v)*x*(.74+.26*x);
+}
+function shape(v: number, dead = 0.03) {
   const a = Math.abs(v);
-  if (a < 0.03) return 0;
-  const x = (a - 0.03) / 0.97;
+  if (a < dead) return 0;
+  const x = Math.min(1, (a - dead) / (1 - dead));
   return Math.sign(v) * (0.45 * x * x * x + 0.55 * x);
 }

@@ -11,6 +11,13 @@ export type Dragon = {
   mouth: THREE.Vector3; // local position of the mouth for blasts
   animate: (s: AnimState) => void;
   wingTips: (left: THREE.Vector3, right: THREE.Vector3) => void; // world positions
+  /** lowest point of the legs in the root's space, for standing on the ground */
+  feet: () => number;
+  /**
+   * The model's own saddle as the bones hold it now (it rides on the neck, the stirrups swing with the
+   * front legs): the top of the seat and the two stirrup treads (left first), in the root's space.
+   */
+  saddleSpots: (seat: THREE.Vector3, stirrups: [THREE.Vector3, THREE.Vector3]) => void;
 };
 
 export type AnimState = {
@@ -21,12 +28,20 @@ export type AnimState = {
   bank: number; // -1..1
   mouthOpen: number; // 0..1
   climb: number; // -1..1
+  /** 0..1 on the ground: wings folded along the sides */
+  land?: number;
+  /** 0..1 legs let down to stand (defaults to `land`) */
+  gear?: number;
+  /** on the ground: the head turns to look about, radians to the left */
+  look?: number;
+  gait?: number;
+  stride?: number;
 };
 
 const loader = new GLTFLoader();
 
 // a phone on a weak connection can drop a request; ask again a couple of times before giving up
-async function retry<T>(job: () => Promise<T>, tries = 3): Promise<T> {
+export async function retry<T>(job: () => Promise<T>, tries = 3): Promise<T> {
   for (let i = 1; ; i++) {
     try {
       return await job();
@@ -37,7 +52,7 @@ async function retry<T>(job: () => Promise<T>, tries = 3): Promise<T> {
   }
 }
 
-function load(url: string, onProgress: (p: number) => void) {
+export function load(url: string, onProgress: (p: number) => void) {
   return retry(
     () =>
       new Promise<THREE.Group>((resolve, reject) => {
@@ -139,18 +154,28 @@ function dropInnerDome(geo: THREE.BufferGeometry) {
   geo.setIndex(keep);
 }
 
+/** the wings folded on the ground: tuned by eye from the side and from above (debug ?pose=land) */
+export const LAND_FOLD = { lift: -0.25, sweep: 1.0, curl: 0, fold: -1.6, tipCurl: 0, tipFold: -0.6 };
+
 const tmpQ = new THREE.Quaternion();
 const tmpQ2 = new THREE.Quaternion();
 const axisQ = new THREE.Quaternion();
 const worldAxis = new THREE.Vector3();
 
-// Rotate a bone around an axis given in the dragon root's space, keeping its rest pose as base.
-function turn(rig: BoneRig | undefined, rootQ: THREE.Quaternion, axis: THREE.Vector3, angle: number) {
+const axisQ2 = new THREE.Quaternion();
+
+// Rotate a bone around an axis given in the dragon root's space, keeping its rest pose as base; a second
+// axis and angle, if given, turn it again after the first.
+function turn(rig: BoneRig | undefined, rootQ: THREE.Quaternion, axis: THREE.Vector3, angle: number, axis2?: THREE.Vector3, angle2 = 0) {
   if (!rig) return;
   const parent = rig.bone.parent!;
   parent.getWorldQuaternion(tmpQ);
   worldAxis.copy(axis).applyQuaternion(rootQ);
   axisQ.setFromAxisAngle(worldAxis, angle);
+  if (axis2 && angle2) {
+    worldAxis.copy(axis2).applyQuaternion(rootQ);
+    axisQ.premultiply(axisQ2.setFromAxisAngle(worldAxis, angle2));
+  }
   // local = parentInv * axisRot * parent * rest
   tmpQ2.copy(tmpQ).invert().multiply(axisQ).multiply(tmpQ).multiply(rig.rest);
   rig.bone.quaternion.copy(tmpQ2);
@@ -210,10 +235,23 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
 
   // Materials: night-black scales, leather harness, glowing eyes. The model is built to be seen from
   // both sides (eyelids, snout, wing membranes have faces that point inward), so draw both.
+  // A staggered field of overlapping pebbled scales: the centres catch the sky,
+  // the narrow seams remain rough. Mip filtering takes over at chase distance.
+  const pixels=new Uint8Array(256*256*4);
+  for(let j=0;j<256;j++) for(let i=0;i<256;i++) {
+    const k=(j*256+i)*4;
+    const x=((i+(Math.floor(j/16)%2)*8)%16-7.5)/8,y=(j%16-7.5)/8;
+    const dome=Math.max(0,1-x*x-y*y);
+    pixels[k]=Math.round(58+175*Math.sqrt(dome)); pixels[k+1]=Math.round(174-dome*67);pixels[k+3]=255;
+  }
+  const grain=new THREE.DataTexture(pixels,256,256);
+  grain.wrapS=grain.wrapT=THREE.RepeatWrapping;grain.repeat.set(10,10);
+  grain.generateMipmaps=true;grain.minFilter=THREE.LinearMipmapLinearFilter;grain.magFilter=THREE.LinearFilter;grain.needsUpdate=true;
   const scales = new THREE.MeshPhysicalMaterial({
+    name:'scales',
     side: THREE.DoubleSide,
-    color: 0x17181d,
-    roughness: 0.48,
+    color: 0x181c26,
+    bumpMap:grain,bumpScale:.0038,roughnessMap:grain,roughness:.91,
     metalness: 0.0,
     clearcoat: 0.35,
     clearcoatRoughness: 0.55,
@@ -223,6 +261,7 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
   });
   const leather = new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.78, metalness: 0.05, side: THREE.DoubleSide });
   const eyes = eyeMaterial();
+  let harness = null as THREE.SkinnedMesh | null;
   model.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
@@ -237,8 +276,10 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
       smoothEyeNormals(m.geometry);
       // under a low sun the faceted lens shadows itself in a hard line across the iris
       m.castShadow = m.receiveShadow = false;
-    } else if (m.geometry.attributes.position.count === 9011 || name.includes("harness")) m.material = leather;
-    else m.material = scales;
+    } else if (m.geometry.attributes.position.count === 9011 || name.includes("harness")) {
+      m.material = leather;
+      harness = m as THREE.SkinnedMesh;
+    } else m.material = scales;
   });
 
   // Saddle: on the top of the back just behind the wing roots (found by casting down onto the body)
@@ -274,37 +315,54 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
     root.updateMatrixWorld(true);
     root.getWorldQuaternion(rootQ);
 
-    const beat = Math.sin(s.phase);
-    const lag = Math.sin(s.phase - 0.9);
-    const amp = THREE.MathUtils.lerp(0.14, 0.52, s.flap);
-    const glideLift = 0.08 * s.glide;
-    const bank = s.bank * 0.12;
+    const fold = s.land ?? 0;
+    // Tip lags the shoulder on folding, and leads on opening. Each curve has zero
+    // end velocity, even if a takeoff interrupts the settling animation.
+    const land = THREE.MathUtils.smootherstep(fold,0,.91);
+    const elbow = THREE.MathUtils.smootherstep(fold,.065,.98);
+    const tip = THREE.MathUtils.smootherstep(fold,.15,1);
+    const air = 1 - land;
+    const wave = s.phase + .16*Math.sin(s.phase-.6)*s.flap;
+    const beat = Math.sin(wave);
+    const lag = Math.sin(wave - .69);
+    const amp = THREE.MathUtils.lerp(.055,.53,THREE.MathUtils.smoothstep(s.flap,0,1))*air;
+    const glideLift = 0.08 * s.glide * air;
+    const bank = s.bank * 0.12 * air;
+    const F = LAND_FOLD;
 
-    // shoulder: around the forward axis (positive lifts left wing)
-    turn(rig.lRoot, rootQ, Z, beat * amp + glideLift + bank);
-    turn(rig.rRoot, rootQ, Z, -(beat * amp + glideLift - bank));
-    // fold and twist of the inner wing on the downstroke
+    // shoulder: around the forward axis (positive lifts left wing); on the ground swept back and lowered
+    turn(rig.lRoot, rootQ, Z, beat * amp + glideLift + bank + F.lift * land, Y, F.sweep * land);
+    turn(rig.rRoot, rootQ, Z, -(beat * amp + glideLift - bank + F.lift * land), Y, -F.sweep * land);
+    // fold and twist of the inner wing on the downstroke; folded back along the body when landed
     const curl = lag * amp * 0.55;
-    for (const b of rig.lW2) turn(b, rootQ, Z, curl);
-    for (const b of rig.rW2) turn(b, rootQ, Z, -curl);
-    turn(rig.lW3, rootQ, Z, lag * amp * 0.35);
-    turn(rig.rW3, rootQ, Z, -lag * amp * 0.35);
+    const sweep = F.fold*elbow+.13*amp*Math.cos(wave-.55);
+    for (const b of rig.lW2) turn(b, rootQ, Z, curl + F.curl * elbow, Y, sweep);
+    for (const b of rig.rW2) turn(b, rootQ, Z, -curl - F.curl * elbow, Y, -sweep);
+    const trailing = Math.sin(wave-1.26)*amp*.4 + Math.sin(s.t*3.1)*air*.018;
+    turn(rig.lW3, rootQ, Z, trailing + F.tipCurl * tip, Y, F.tipFold * tip);
+    turn(rig.rW3, rootQ, Z, -trailing - F.tipCurl * tip, Y, -F.tipFold * tip);
 
-    // legs tucked back for flight
-    for (const b of rig.legs) turn(b, rootQ, X, 0.9);
-    for (const b of rig.knees) turn(b, rootQ, X, -0.5);
+    // On foot, the diagonally opposite paws advance together and the knees lift on the return.
+    const tucked = 1 - (s.gear ?? land);
+    const gait = (s.gait ?? 0) * land, stride = s.stride ?? 0;
+    for (let i = 0; i < 4; i++) {
+      const phase = stride + (i === 1 || i === 2 ? Math.PI : 0) + (i >= 2 ? .32 : 0);
+      const lift = Math.max(0, Math.cos(phase)) * gait;
+      turn(rig.legs[i], rootQ, X, .9 * tucked - .46 * gait * Math.sin(phase) + .12 * lift);
+      turn(rig.knees[i], rootQ, X, -.5 * tucked - .4 * lift);
+    }
 
     // tail sways and follows the turn
     rig.spine.forEach((b, i) => {
       const k = (i + 1) / rig.spine.length;
-      turn(b, rootQ, Y, Math.sin(s.t * 1.6 - i * 0.55) * 0.05 * k - s.bank * 0.07);
-      turn(b, rootQ, X, s.climb * 0.04 + beat * 0.02 * k);
+      turn(b, rootQ, Y, (Math.sin(s.t * 1.6 - i * .55) * .05 + gait * .037 * Math.sin(stride - i * .3)) * k - s.bank * .07,
+        X, s.climb * .04 + beat * .02 * k * air);
     });
     for (const b of rig.tailFins) turn(b, rootQ, Z, Math.sin(s.t * 2) * 0.1);
 
-    // neck and head look into the turn, jaw opens for the blast
-    turn(rig.neck, rootQ, Y, -s.bank * 0.18);
-    turn(rig.head, rootQ, X, -s.climb * 0.12 - s.mouthOpen * 0.15);
+    // neck and head look into the turn (or about, on the ground), jaw opens for the blast
+    turn(rig.neck, rootQ, Y, -s.bank * 0.18 + (s.look ?? 0) * land);
+    turn(rig.head, rootQ, X, -s.climb * .12 - s.mouthOpen * .15 + gait * .035 * Math.cos(stride * 2));
     turn(rig.jaw, rootQ, X, s.mouthOpen * 0.55);
   };
 
@@ -313,273 +371,120 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
     if (rig.rTip) rig.rTip.bone.getWorldPosition(r);
   };
 
-  return { root, length: targetLen, saddle, mouth, animate, wingTips };
-}
-
-// ---------- Rider: T-pose mesh bent into a riding pose ----------
-
-function smooth(e0: number, e1: number, x: number) {
-  const t = THREE.MathUtils.clamp((x - e0) / (e1 - e0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
-function bend(
-  geo: THREE.BufferGeometry,
-  weight: (v: THREE.Vector3) => number,
-  pivot: THREE.Vector3,
-  q: THREE.Quaternion,
-) {
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const nrm = geo.attributes.normal as THREE.BufferAttribute | undefined;
-  const v = new THREE.Vector3();
-  const r = new THREE.Vector3();
-  const n = new THREE.Vector3();
-  const id = new THREE.Quaternion();
-  const qq = new THREE.Quaternion();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const w = weight(v);
-    if (w <= 0) continue;
-    qq.copy(id).slerp(q, w);
-    r.copy(v).sub(pivot).applyQuaternion(qq).add(pivot);
-    pos.setXYZ(i, r.x, r.y, r.z);
-    if (nrm) {
-      n.fromBufferAttribute(nrm, i).applyQuaternion(qq);
-      nrm.setXYZ(i, n.x, n.y, n.z);
-    }
-  }
-  pos.needsUpdate = true;
-  if (nrm) nrm.needsUpdate = true;
-}
-
-const qAxis = (x: number, y: number, z: number, deg: number) =>
-  new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z), THREE.MathUtils.degToRad(deg));
-
-export async function loadRider(onProgress: (p: number) => void) {
-  const model = await load(asset("/models/hiccup/scene.gltf"), onProgress);
-  let mesh: THREE.Mesh | undefined;
-  model.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) mesh = o as THREE.Mesh;
-  });
-  if (!mesh) throw new Error("rider mesh missing");
-  const geo = mesh.geometry;
-
-  // Raw space: z up, -y is the front, +x is the rider's left side.
-  // The arms stay in the T-pose here; `arms.reach` bends them every frame so the hands hold the grip.
-  for (const s of [1, -1]) {
-    const isSide = (v: THREE.Vector3) => Math.sign(v.x) === s;
-    // knees bend so the lower leg hangs back
-    bend(geo, (v) => (isSide(v) ? smooth(0.56, 0.44, v.z) : 0), new THREE.Vector3(0.075 * s, 0, 0.5), qAxis(1, 0, 0, 85));
-    // hips: thighs forward and apart to straddle
-    bend(
-      geo,
-      (v) => (isSide(v) ? smooth(0.97, 0.82, v.z) : 0),
-      new THREE.Vector3(0.08 * s, 0.0, 0.92),
-      qAxis(0, 0, 1, 24 * s).multiply(qAxis(1, 0, 0, -78)),
-    );
-  }
-  geo.computeBoundingBox();
-  geo.computeBoundingSphere();
-
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  // The file uses a spec-gloss material three.js no longer reads, so apply its texture directly.
-  const tex = await retry(() => new THREE.TextureLoader().loadAsync(asset("/models/hiccup/textures/HiccupTeen_diffuse.png")));
-  tex.flipY = false;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  mesh.material = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.82, metalness: 0, side: THREE.DoubleSide });
-
-  // Origin at the hips so the rider can lean on the saddle
-  const root = new THREE.Group();
-  model.position.y = -0.92;
-  root.add(model);
-  model.updateMatrixWorld(true);
-  return { root, mesh, arms: riderArms(mesh) };
-}
-
-/** Raw-space points of the T-pose arm: shoulder, elbow and the middle of the palm. */
-const ARM = { shoulder: [0.18, 0.02, 1.43], elbow: [0.52, 0.015, 1.42], palm: [0.78, 0.01, 1.395] };
-/** Where the hands hold the saddle grip, in the rider's raw space at its resting lean (left hand; the right mirrors). */
-export const GRIP_RAW = new THREE.Vector3(0.11, -0.27, 1.075);
-
-// The T-pose hands are flat, palms down, fingers from x = 0.8 out to 0.88 (the thumb hangs below the palm
-// nearer the wrist). Fold them at the knuckles and the middle joints so they close round the grip.
-function curlFingers(base: Float32Array, baseN: Float32Array) {
-  const count = base.length / 3;
-  const x0 = new Float32Array(count);
-  for (let i = 0; i < count; i++) x0[i] = base[i * 3];
-  const v = new THREE.Vector3(), n = new THREE.Vector3(), piv = new THREE.Vector3();
-  const q = new THREE.Quaternion(), qw = new THREE.Quaternion(), qI = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0);
-  const joints = [
-    { at: 0.84, from: 0.834, to: 0.852, deg: 62 },
-    { at: 0.8, from: 0.796, to: 0.814, deg: 58 },
-  ];
-  for (const s of [1, -1]) {
-    for (const J of joints) {
-      piv.set(J.at * s, 0, 1.405);
-      q.setFromAxisAngle(Y, THREE.MathUtils.degToRad(J.deg) * s);
-      for (let i = 0; i < count; i++) {
-        const k = i * 3;
-        if (base[k + 2] < 1.3 || x0[i] * s < J.from) continue;
-        qw.slerpQuaternions(qI, q, smooth(J.from, J.to, x0[i] * s));
-        v.set(base[k], base[k + 1], base[k + 2]).sub(piv).applyQuaternion(qw).add(piv);
-        n.set(baseN[k], baseN[k + 1], baseN[k + 2]).applyQuaternion(qw);
-        base.set([v.x, v.y, v.z], k);
-        baseN.set([n.x, n.y, n.z], k);
-      }
-    }
-  }
-}
-
-// Two-bone reach for each arm, redone every frame on the CPU (a few hundred vertices): the elbow folds
-// forward about its hinge, then the whole arm swings from the shoulder so the palm lands on the target,
-// elbows pointing out and back. Each vertex turns by its own share of each rotation, so the shoulder and
-// elbow bend smoothly instead of tearing.
-function riderArms(mesh: THREE.Mesh) {
-  const geo = mesh.geometry;
-  if (!geo.attributes.normal) geo.computeVertexNormals();
-  const src = geo.attributes.position, srcN = geo.attributes.normal;
-  const count = src.count;
-  const base = new Float32Array(count * 3);
-  const baseN = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    base.set([src.getX(i), src.getY(i), src.getZ(i)], i * 3);
-    baseN.set([srcN.getX(i), srcN.getY(i), srcN.getZ(i)], i * 3);
-  }
-  curlFingers(base, baseN);
-  const pos = new THREE.BufferAttribute(base.slice(), 3).setUsage(THREE.DynamicDrawUsage);
-  const nrm = new THREE.BufferAttribute(baseN.slice(), 3).setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute("position", pos);
-  geo.setAttribute("normal", nrm);
-  const P = pos.array as Float32Array, N = nrm.array as Float32Array;
-
-  const sides = [1, -1].map((s) => {
-    const idx: number[] = [], wa: number[] = [], we: number[] = [];
-    for (let i = 0; i < count; i++) {
-      const x = base[i * 3] * s, z = base[i * 3 + 2];
-      const a = x > 0 ? smooth(0.15, 0.24, x) * smooth(1.22, 1.3, z) : 0;
-      if (a <= 0) continue;
-      idx.push(i);
-      wa.push(a);
-      we.push(smooth(0.44, 0.56, x));
-    }
-    const S = new THREE.Vector3(ARM.shoulder[0] * s, ARM.shoulder[1], ARM.shoulder[2]);
-    const E = new THREE.Vector3(ARM.elbow[0] * s, ARM.elbow[1], ARM.elbow[2]);
-    const H = new THREE.Vector3(ARM.palm[0] * s, ARM.palm[1], ARM.palm[2]);
-    const u0 = E.clone().sub(S), f0 = H.clone().sub(E);
-    // folding the elbow swings the forearm toward the front (-y)
-    const hinge = f0.clone().cross(new THREE.Vector3(0, -1, 0)).normalize();
-    const e1 = u0.clone().normalize();
-    const e3 = hinge.clone().addScaledVector(e1, -hinge.dot(e1)).normalize();
-    const e2 = new THREE.Vector3().crossVectors(e3, e1);
-    return {
-      s, S, E, hinge,
-      idx: Uint32Array.from(idx), wa: Float32Array.from(wa), we: Float32Array.from(we),
-      L1: u0.length(), L2: f0.length(), rest: u0.clone().negate().angleTo(f0),
-      restFrameT: new THREE.Matrix4().makeBasis(e1, e2, e3).transpose(),
-    };
-  });
-
-  const toRaw = new THREE.Matrix4();
-  const t = new THREE.Vector3(), d = new THREE.Vector3(), pole = new THREE.Vector3();
-  const f1 = new THREE.Vector3(), f2 = new THREE.Vector3(), f3 = new THREE.Vector3();
-  const v = new THREE.Vector3(), n = new THREE.Vector3();
-  const qE = new THREE.Quaternion(), qS = new THREE.Quaternion(), qw = new THREE.Quaternion(), qI = new THREE.Quaternion();
-  const m = new THREE.Matrix4();
-
-  return {
-    /** Put the palms on two points given in `space` (left hand first). Call after the rider's transform is set. */
-    reach(targets: [THREE.Vector3, THREE.Vector3], space: THREE.Object3D) {
-      mesh.updateWorldMatrix(true, false);
-      toRaw.copy(space.matrixWorld).invert().multiply(mesh.matrixWorld).invert();
-      for (let k = 0; k < 2; k++) {
-        const A = sides[k];
-        t.copy(targets[k]).applyMatrix4(toRaw);
-        d.copy(t).sub(A.S);
-        const dist = THREE.MathUtils.clamp(d.length(), Math.abs(A.L1 - A.L2) + 0.01, (A.L1 + A.L2) * 0.998);
-        d.normalize();
-        const { L1, L2 } = A;
-        const inner = Math.acos(THREE.MathUtils.clamp((L1 * L1 + L2 * L2 - dist * dist) / (2 * L1 * L2), -1, 1));
-        qE.setFromAxisAngle(A.hinge, A.rest - inner);
-        // elbow out to the side, a little back and down
-        pole.set(0.8 * A.s, 0.45, -0.35);
-        pole.addScaledVector(d, -pole.dot(d)).normalize();
-        const cosA = THREE.MathUtils.clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
-        f1.copy(d).multiplyScalar(cosA).addScaledVector(pole, Math.sqrt(1 - cosA * cosA));
-        f3.crossVectors(pole, d).normalize();
-        f2.crossVectors(f3, f1);
-        qS.setFromRotationMatrix(m.makeBasis(f1, f2, f3).multiply(A.restFrameT));
-
-        const { idx, wa, we, S, E } = A;
-        for (let j = 0; j < idx.length; j++) {
-          const i = idx[j] * 3;
-          v.set(base[i], base[i + 1], base[i + 2]);
-          n.set(baseN[i], baseN[i + 1], baseN[i + 2]);
-          if (we[j] > 0) {
-            qw.slerpQuaternions(qI, qE, we[j]);
-            v.sub(E).applyQuaternion(qw).add(E);
-            n.applyQuaternion(qw);
-          }
-          qw.slerpQuaternions(qI, qS, wa[j]);
-          v.sub(S).applyQuaternion(qw).add(S);
-          n.applyQuaternion(qw);
-          P[i] = v.x; P[i + 1] = v.y; P[i + 2] = v.z;
-          N[i] = n.x; N[i + 1] = n.y; N[i + 2] = n.z;
-        }
-      }
-      pos.needsUpdate = true;
-      nrm.needsUpdate = true;
-    },
+  const legChain: THREE.Object3D[] = [];
+  for (const L of rig.legs) L?.bone.traverse((o) => legChain.push(o));
+  const fp = new THREE.Vector3();
+  const feet = () => {
+    root.updateMatrixWorld(true);
+    let min = Infinity;
+    for (const b of legChain) min = Math.min(min, root.worldToLocal(b.getWorldPosition(fp)).y);
+    return Number.isFinite(min) ? min : -2;
   };
+
+  // The saddle on the neck: its back rim is the highest point of the harness along the middle, the seat a
+  // hand's width ahead of it down the slope. A few vertices of the seat and of each stirrup's tread are
+  // picked once in the flying pose and followed through the skinning from then on.
+  animate({ t: 0, phase: 0, flap: 0, glide: 1, bank: 0, mouthOpen: 0, climb: 0 });
+  root.updateMatrixWorld(true);
+  const toRoot = new THREE.Matrix4();
+  const at = (i: number, out: THREE.Vector3) => {
+    const h = harness!;
+    out.fromBufferAttribute(h.geometry.attributes.position as THREE.BufferAttribute, i);
+    h.applyBoneTransform(i, out);
+    return out.applyMatrix4(toRoot);
+  };
+  let seatIdx: number[] = [];
+  const treadIdx: [number[], number[]] = [[], []];
+  if (harness) {
+    const h: THREE.SkinnedMesh = harness;
+    toRoot.copy(root.matrixWorld).invert().multiply(h.matrixWorld);
+    const n = h.geometry.attributes.position.count;
+    const P = Array.from({ length: n }, (_, i) => at(i, new THREE.Vector3()));
+    const all = P.map((_, i) => i);
+    const ahead = all.filter((i) => P[i].z > back.z && P[i].z < back.z + 1.4);
+    const mid = ahead.filter((i) => Math.abs(P[i].x) < 0.08);
+    if (mid.length) {
+      const rim = mid.reduce((a, i) => (P[i].y > P[a].y ? i : a), mid[0]);
+      const zs = P[rim].z + 0.2;
+      const band = mid.filter((i) => Math.abs(P[i].z - zs) < 0.08);
+      const top = Math.max(...band.map((i) => P[i].y));
+      seatIdx = band.filter((i) => P[i].y > top - 0.03);
+      // the treads: the lowest points out at the sides, below and a little ahead of the rim
+      for (const [k, s] of [[0, 1], [1, -1]] as const) {
+        const side = ahead.filter((i) => P[i].x * s > 0.45 && P[i].z > P[rim].z && P[i].z < P[rim].z + 0.55);
+        treadIdx[k] = side.sort((a, b) => P[a].y - P[b].y).slice(0, 8);
+      }
+    }
+  }
+  const sv = new THREE.Vector3();
+  const mean = (idx: number[], out: THREE.Vector3, fallback: THREE.Vector3) => {
+    if (!idx.length) return out.copy(fallback);
+    out.set(0, 0, 0);
+    for (const i of idx) out.add(at(i, sv));
+    return out.divideScalar(idx.length);
+  };
+  const fallbackL = new THREE.Vector3(0.5, saddle.y - 0.9, saddle.z + 0.5);
+  const fallbackR = fallbackL.clone().setX(-0.5);
+  const saddleSpots = (seat: THREE.Vector3, stirrups: [THREE.Vector3, THREE.Vector3]) => {
+    root.updateMatrixWorld(true);
+    if (harness) toRoot.copy(root.matrixWorld).invert().multiply(harness.matrixWorld);
+    mean(seatIdx, seat, saddle);
+    mean(treadIdx[0], stirrups[0], fallbackL);
+    mean(treadIdx[1], stirrups[1], fallbackR);
+  };
+
+  return { root, length: targetLen, saddle, mouth, animate, wingTips, feet, saddleSpots };
 }
+
+// ---------- the saddle grip under the rider's hands ----------
 
 /**
- * A leather-wrapped grip on the front of the saddle: two posts rising out of the back between the
- * rider's knees, turning out into short handles where the hands hold on. Built from the rider at its
- * resting lean, in the dragon's own space. Returns the two hand points (left first) in that space.
+ * A leather-wrapped grip on the front of the saddle: two posts rising out of the dragon's back and
+ * turning in to a bar where the rider's hands hold on. It is built in and added to `frame` (an object
+ * under the dragon's root that rides with the saddle); `hands` are the middles of the two fists (left
+ * first) in that frame, and `rider` is left out when finding the back under them.
  */
-export function addSaddleGrip(dragon: Dragon, riderRoot: THREE.Object3D, riderMesh: THREE.Object3D) {
-  dragon.root.updateWorldMatrix(true, true);
-  const rawToDragon = dragon.root.matrixWorld.clone().invert().multiply(riderMesh.matrixWorld);
-  const raw = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyMatrix4(rawToDragon);
-
-  // the back under the posts: cast down onto the dragon (not the rider) from above the grip
+export function addSaddleGrip(dragon: Dragon, frame: THREE.Object3D, hands: [THREE.Vector3, THREE.Vector3], rider: THREE.Object3D) {
+  frame.updateWorldMatrix(true, true);
   const dragonMeshes: THREE.Object3D[] = [];
+  const riderParts = new Set<THREE.Object3D>();
+  rider.traverse((o) => riderParts.add(o));
   dragon.root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) dragonMeshes.push(o);
-  });
-  riderRoot.traverse((o) => {
-    const i = dragonMeshes.indexOf(o);
-    if (i >= 0) dragonMeshes.splice(i, 1);
+    if ((o as THREE.Mesh).isMesh && !riderParts.has(o)) dragonMeshes.push(o);
   });
   const ray = new THREE.Raycaster();
-  let footY = raw(0, -0.25, 0.8).y;
-  const top = raw(0, -0.25, 1.05);
-  ray.set(dragon.root.localToWorld(top.clone().setY(top.y + 1)), new THREE.Vector3(0, -1, 0).transformDirection(dragon.root.matrixWorld));
-  const hit = ray.intersectObjects(dragonMeshes, false)[0];
-  if (hit) footY = dragon.root.worldToLocal(hit.point.clone()).y;
+  const down = new THREE.Vector3(0, -1, 0).transformDirection(frame.matrixWorld);
+  /** the back straight under a point of the frame, a little below the surface */
+  const backUnder = (p: THREE.Vector3) => {
+    ray.set(frame.localToWorld(p.clone().setY(p.y + 0.6)), down);
+    const hit = ray.intersectObjects(dragonMeshes, false)[0];
+    const y = hit ? frame.worldToLocal(hit.point.clone()).y : p.y - 0.35;
+    return new THREE.Vector3(p.x, y - 0.03, p.z);
+  };
 
-  const pts: THREE.Vector3[] = [];
-  for (const s of [1, -1]) {
-    const side = [
-      raw(0.17 * s, -0.275, 1.07),
-      raw(0.09 * s, -0.275, 1.077),
-      raw(0.052 * s, -0.27, 1.035),
-      raw(0.045 * s, -0.255, 0.95),
-    ];
-    const foot = raw(0.04 * s, -0.24, 0.85);
-    foot.y = Math.min(foot.y, footY - 0.04);
-    side.push(foot);
-    if (s === 1) pts.push(...side);
-    else pts.push(...side.reverse());
-  }
+  const [L, R] = hands;
+  const r = 0.024;
+  // the bar runs through both fists and a little beyond each hand, then bends down into a post
+  const across = R.clone().sub(L).setY(0).normalize();
+  const bar = (p: THREE.Vector3, out: number) => p.clone().addScaledVector(across, out);
+  const outerL = bar(L, -0.07);
+  const outerR = bar(R, 0.07);
+  const pts = [
+    backUnder(outerL.clone().addScaledVector(across, 0.03)),
+    outerL.clone().setY(outerL.y - 0.07).addScaledVector(across, -0.005),
+    outerL,
+    bar(L, 0),
+    bar(L.clone().lerp(R, 0.5), 0),
+    bar(R, 0),
+    outerR,
+    outerR.clone().setY(outerR.y - 0.07).addScaledVector(across, 0.005),
+    backUnder(outerR.clone().addScaledVector(across, -0.03)),
+  ];
   const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
-  const scale = riderRoot.scale.x;
   const leather = new THREE.MeshStandardMaterial({ color: 0x3e2716, roughness: 0.66, metalness: 0.05 });
-  const grip = new THREE.Mesh(new THREE.TubeGeometry(curve, 64, 0.021 * scale, 10, false), leather);
+  const grip = new THREE.Mesh(new THREE.TubeGeometry(curve, 64, r, 10, false), leather);
   const metal = new THREE.MeshStandardMaterial({ color: 0x8c8577, roughness: 0.38, metalness: 0.85 });
-  const capGeo = new THREE.SphereGeometry(0.026 * scale, 12, 8);
+  const capGeo = new THREE.SphereGeometry(r * 1.25, 12, 8);
   for (const p of [pts[0], pts[pts.length - 1]]) {
     const cap = new THREE.Mesh(capGeo, metal);
     cap.position.copy(p);
@@ -589,9 +494,6 @@ export function addSaddleGrip(dragon: Dragon, riderRoot: THREE.Object3D, riderMe
     o.castShadow = true;
     o.receiveShadow = true;
   });
-  dragon.root.add(grip);
-
-  // the palm sits on top of the bar
-  const lift = new THREE.Vector3(0, 0.028 * scale, 0);
-  return [raw(GRIP_RAW.x, GRIP_RAW.y, GRIP_RAW.z).add(lift), raw(-GRIP_RAW.x, GRIP_RAW.y, GRIP_RAW.z).add(lift)] as [THREE.Vector3, THREE.Vector3];
+  frame.add(grip);
+  return grip;
 }
