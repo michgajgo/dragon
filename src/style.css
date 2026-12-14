@@ -321,10 +321,11 @@ button { font: inherit; color: inherit; }
 }
 .stick:not(.active) .stick-knob { transition: transform 0.18s ease-out; }
 
+/* kept clear of the hosting badge in the bottom-right corner, so the whole fire button takes taps */
 .actions {
   position: absolute;
   right: max(22px, env(safe-area-inset-right));
-  bottom: max(26px, env(safe-area-inset-bottom));
+  bottom: calc(max(26px, env(safe-area-inset-bottom)) + 30px);
   display: flex;
   align-items: flex-end;
   gap: 14px;
