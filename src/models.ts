@@ -358,7 +358,17 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
       turn(b, rootQ, Y, (Math.sin(s.t * 1.6 - i * .55) * .05 + gait * .037 * Math.sin(stride - i * .3)) * k - s.bank * .07,
         X, s.climb * .04 + beat * .02 * k * air);
     });
-    for (const b of rig.tailFins) turn(b, rootQ, Z, Math.sin(s.t * 2) * 0.1);
+    // A travelling wave reaches the tail after the shoulders. The paired fins
+    // cup on the downbeat, trim for pitch and feather differentially in a turn.
+    const delayed = wave - 1.42;
+    const flex = (.045 + .19*s.flap) * (Math.sin(delayed) + .17*Math.sin(2*delayed-.5));
+    const trim = .13*s.climb + .08*s.flap*Math.cos(delayed-.45);
+    for (let i=0;i<2;i++) {
+      const side = i===0 ? 1 : -1;
+      const ripple = .025*Math.sin(5.1*s.t+side*.37) + .012*Math.sin(8.9*s.t);
+      turn(rig.tailFins[i],rootQ,Z,air*(side*(.075+flex+ripple)+s.bank*.26)+land*side*.035*Math.sin(s.t*1.7),
+        X,air*(trim+side*s.bank*.09));
+    }
 
     // neck and head look into the turn (or about, on the ground), jaw opens for the blast
     turn(rig.neck, rootQ, Y, -s.bank * 0.18 + (s.look ?? 0) * land);

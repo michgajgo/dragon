@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {buildVillage, villageHeight, VX, VZ} from './village';
 import {insideCut, registerGround} from './erosion';
 import {fallbackSteps} from './shaderFallback';
 import { asset } from "./asset";
@@ -19,7 +20,7 @@ const RX = 1250;
 const RZ = 820;
 const EXT_X = 1650;
 const EXT_Z = 1200;
-const GX = 550;
+const GX = 740;
 const GZ = 400;
 const SPOT_TH = -0.2; // where the walker stands, on a headland
 const COVE_TH = -0.5; // the cove with the waterfall, to the walker's left
@@ -56,6 +57,7 @@ let fallTop = new THREE.Vector3();
 let fallOut = new THREE.Vector2(1, 0);
 
 function rawHeight(x: number, z: number) {
+  if(x>1650) return villageHeight(x-VX,z-VZ);
   const { d, inland } = coastDist(x, z);
   // cliff height changes along the coast: low over the coves, towering on the headlands
   const hN = Math.min(1, Math.max(0, 0.5 + 0.75 * fbm(x / 700, z / 700, 3.3, 103, 3)));
@@ -276,6 +278,17 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
         }
         #endif
 
+        // Worn path up from the quay, splitting into lanes and a central green.
+        vec2 port=vTP.xz-vec2(${VX}.0,${VZ}.0);
+        if(port.x > -155. && port.x < 105. && abs(port.y)<115.) {
+          float noiseEdge=.44*sin(port.x*.67)+.31*cos(port.y*1.32)+.5*mlum;
+          float track=max(abs(port.y-3.*sin(port.x*.054))-4.,port.x-63.);
+          float lane=max(abs(abs(port.y)-51.-2.*sin(port.x*.08))-2.7,-port.x-118.);
+          float crossRoad=max(abs(port.x+24.+2.*sin(port.y*.12))-2.8,abs(port.y)-104.);
+          float plaza=abs(length(port-vec2(18.,0.))-18.)-3.;
+          float wear=1.-smoothstep(-1.,1.6,min(min(track,lane),min(crossRoad,plaza))+noiseEdge);
+          col=mix(col,vec3(.34,.21,.11)*(.66+mlum),wear*.76*(1.-vBurn));
+        }
         // wet rock, the tide line, and foam working at the foot of the cliffs
         float wet = 1.0 - smoothstep(0.3, 5.0 + mlum * 3.0, vTP.y);
         col *= mix(1.0, 0.4, wet * (1.0 - grassAmt));
@@ -515,7 +528,7 @@ export function createIsland(
   // ---------- terrain grid ----------
   const vx = GX + 1, vz = GZ + 1;
   const heights = new Float32Array(vx * vz);
-  const dx = (EXT_X * 2) / GX, dz = (EXT_Z * 2) / GZ;
+  const dx = 6, dz = (EXT_Z * 2) / GZ;
   for (let j = 0; j < vz; j++)
     for (let i = 0; i < vx; i++) heights[i + j * vx] = rawHeight(-EXT_X + i * dx, -EXT_Z + j * dz);
 
@@ -577,12 +590,15 @@ export function createIsland(
     g.setDrawRange(start,count);
     g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
     const mesh = new THREE.Mesh(g,terrain.material);
+    mesh.layers.enable(2);
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     group.add(mesh);
     return {mesh,box};
   });
   const tileBox = new THREE.Box3();
+  const village=buildVillage(group,localHeight);
+  group.userData.protectedGround=village.foundation;
 
   // ---------- the walker's spot and the view out to sea ----------
   const sp = coastPoint(SPOT_TH, 26);
@@ -690,6 +706,7 @@ export function createIsland(
       let best = 0;
       // ground and cliffs
       const lx = p.x - group.position.x, lz = p.z - group.position.z;
+      best=village.contact(lx,p.y,lz,r,n);
       const h = localHeight(lx, lz);
       if (h > -40 && p.y - r < h + 30) {
         const e = 3;
@@ -697,7 +714,7 @@ export function createIsland(
         const gz = (localHeight(lx, lz + e) - localHeight(lx, lz - e)) / (2 * e);
         const inv = 1 / Math.hypot(gx, 1, gz);
         const dist = (p.y - h) * inv;
-        if (dist < r) {
+        if (r-dist > best) {
           best = r - dist;
           n.set(-gx * inv, inv, -gz * inv);
         }
@@ -728,6 +745,7 @@ export function createIsland(
     },
     solid(p) {
       if (p.y < island.heightAt(p.x, p.z)) return true;
+      if(village.contact(p.x-group.position.x,p.y,p.z-group.position.z,0)>0) return true;
       for (const lm of landmarks) {
         const wx = group.position.x + lm.cx, wz = group.position.z + lm.cz;
         if (Math.abs(p.x - wx) > lm.radius || Math.abs(p.z - wz) > lm.radius || p.y > lm.top) continue;
@@ -738,6 +756,7 @@ export function createIsland(
     },
     excludes(x, z, r) {
       const lx = x - group.position.x, lz = z - group.position.z;
+      if(Math.hypot(lx-VX,lz-VZ)<270+r) return true;
       if (Math.abs(lx) < EXT_X + r && Math.abs(lz) < EXT_Z + r) {
         const ex = lx / RX, ez = lz / RZ;
         if (Math.hypot(ex, ez) < 1.45) return true;

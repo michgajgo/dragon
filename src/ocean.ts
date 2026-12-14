@@ -168,6 +168,9 @@ const fragment = /* glsl */ `
 uniform float uTime;
 uniform sampler2D uNormals;
 uniform samplerCube uSky;
+uniform sampler2D uMirror;
+uniform mat4 uMirrorVP;
+uniform float uReflection;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uDeep;
@@ -221,7 +224,15 @@ void main() {
   body += uScatter * uSunColor * (through * .67 + side * .23);
   body += vec3(.004,.079,.064)*smoothstep(.04,.39,vCompression) * (.4+through);
 
-  vec3 col = mix(body, sky, fresnel);
+  vec4 projected = uMirrorVP * vec4(vWorld.x,0.,vWorld.z,1.);
+  if(uReflection > 0. && projected.w > 0. && vDist < 1600.) {
+    vec2 uv = .5 + .5*projected.xy/projected.w + N.xz*vec2(.036,.079);
+    vec2 border = min(uv,1.-uv);
+    float fade = smoothstep(0.,.055,min(border.x,border.y))*(1.-smoothstep(900.,1600.,vDist));
+    vec4 image = texture2D(uMirror,uv);
+    sky += (image.rgb-sky*image.a)*fade*.86*uReflection;
+  }
+  vec3 col = mix(body, sky, .1+.9*fresnel);
 
   // sun: tight core plus broad glitter
   vec3 H = normalize(L + V);
@@ -255,6 +266,11 @@ void main() {
 export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
   const normals = waterNormals();
 
+  const target = new THREE.WebGLRenderTarget(448,256);
+  const mirror = new THREE.PerspectiveCamera(), vp = new THREE.Matrix4();
+  const look = new THREE.Vector3(), clearColor = new THREE.Color();
+  mirror.layers.set(2);
+  let last = -Infinity;
   const material = new THREE.ShaderMaterial({
     name:'ocean',
     vertexShader: vertex,
@@ -264,6 +280,7 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
       uWaves: { value: WAVES.map((w) => new THREE.Vector4(...w)) },
       uNormals: { value: normals },
       uSky: { value: skyCube },
+      uMirror: {value:target.texture}, uMirrorVP:{value:vp}, uReflection:{value:0},
       uSunDir: { value: sunDir.clone() },
       uSunColor: { value: new THREE.Color(1.0, 0.73, 0.34).multiplyScalar(2.0) },
       uDeep: { value: new THREE.Color(0x113e54) },
@@ -290,6 +307,30 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
   return {
     mesh,
     heightAt,
+    reflect(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.PerspectiveCamera) {
+      const y=camera.position.y, now=performance.now();
+      const strength=THREE.MathUtils.smoothstep(y,0,2)*(1-THREE.MathUtils.smoothstep(y,230,400));
+      material.uniforms.uReflection.value=strength;
+      if(!strength || now-last<40) return;
+      last=now;
+      mirror.position.copy(camera.position).setY(-y);
+      camera.getWorldDirection(look); look.y*=-1;
+      mirror.up.set(0,1,0).applyQuaternion(camera.quaternion); mirror.up.y*=-1;
+      mirror.lookAt(look.add(mirror.position));
+      mirror.projectionMatrix.copy(camera.projectionMatrix);
+      mirror.updateMatrixWorld();
+      vp.multiplyMatrices(mirror.projectionMatrix,mirror.matrixWorldInverse);
+      const previous=renderer.getRenderTarget(), alpha=renderer.getClearAlpha(), shadows=renderer.shadowMap.autoUpdate;
+      renderer.getClearColor(clearColor);
+      renderer.shadowMap.autoUpdate=false;
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(0,0);
+      renderer.clear();
+      renderer.render(scene,mirror);
+      renderer.setRenderTarget(previous);
+      renderer.setClearColor(clearColor,alpha);
+      renderer.shadowMap.autoUpdate=shadows;
+    },
     update(t: number, focus: THREE.Vector3) {
       material.uniforms.uTime.value = t;
       mesh.position.set(focus.x, 0, focus.z);
