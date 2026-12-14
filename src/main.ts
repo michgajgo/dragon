@@ -163,7 +163,7 @@ const contactMat=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(contac
 titlePair.forEach((f,i)=>{
   const x = i ? -.44 : .44;
   const pos = titleSpot.localToWorld(new THREE.Vector3(x,0,0));
-  f.root.position.set(x,world.island.heightAt(pos.x,pos.z)-pos.y-f.seat-(i ? .018 : .064),0);
+  f.root.position.set(x,world.island.heightAt(pos.x,pos.z)-pos.y,0);
   f.root.rotation.y = i ? .11 : -.12;
   titleSpot.add(f.root);
   const geo=new THREE.PlaneGeometry(.93,.77,10,10).rotateX(-Math.PI/2).translate(x,0,.055);
@@ -792,7 +792,10 @@ const camLocal = new THREE.Vector3();
 const lookLocal = new THREE.Vector3();
 const lerpV = (a: [number, number, number], b: [number, number, number], k: number, out: THREE.Vector3) =>
   out.set(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k);
-const idlePose: FigurePose = { speed: 0, run: 0, air: 0, crouch: 0, sit: 1, shore:true, lean: 0, look: 0, t: 0, wind: 5 };
+const idlePose: FigurePose = { speed: 0, run: 0, air: 0, crouch: 0, sit: 1, shore: 1, lean: 0, look: 0, t: 0, wind: 5 };
+const shoreLook = (astrid: boolean) => astrid ? .12+.14*Math.sin(t*.32)
+  : .32*Math.sin(t*.21)*THREE.MathUtils.smoothstep(Math.sin(t*.13),.1,.8);
+const shoreWind = () => 5 + 2*Math.sin(t*.37) + Math.sin(t*1.3);
 
 function titleFrame(dt: number, dtReal: number) {
   body.visible = false;
@@ -801,11 +804,11 @@ function titleFrame(dt: number, dtReal: number) {
   if (!figureFailed && titlePair.some(f => !f.root.userData.ready)) return;
   idlePose.t = t;
   // now and then a slow look along the coast
-  idlePose.look = 0.32 * Math.sin(t * 0.21) * THREE.MathUtils.smoothstep(Math.sin(t * 0.13), 0.1, 0.8);
-  idlePose.wind = 5 + 2 * Math.sin(t * 0.37) + Math.sin(t * 1.3);
+  idlePose.look = shoreLook(false);
+  idlePose.wind = shoreWind();
   const wt = (window as unknown as { __walkTest?: Partial<FigurePose> }).__walkTest;
   titleFigure.update(dt, wt ? { ...idlePose, ...wt } : idlePose);
-  titlePair[1].update(dt,{...idlePose,t:t+2.4,look:.12+.14*Math.sin(t*.32)});
+  titlePair[1].update(dt,{...idlePose,t:t+2.4,look:shoreLook(true)});
   const w = titleSpot;
   w.updateMatrixWorld();
   const W = Math.max(1,window.innerWidth);
@@ -912,7 +915,7 @@ function setMode(m: Mode) {
     companion.reset();
     groundSeated = false;
     groundSitBlend = 0;
-    heroPose.groundSit = 0;
+    heroPose.shore = 0;
     document.body.classList.remove('seated');
   }
   syncModeUi();
@@ -1160,13 +1163,17 @@ function walkStep(dt: number) {
   heroPose.air = walker.air;
   heroPose.crouch = walker.crouch;
   heroPose.sit = 0;
-  groundSitBlend = THREE.MathUtils.lerp(groundSitBlend, groundSeated ? 1 : 0, 1 - Math.exp(-dt * 8));
-  heroPose.groundSit = groundSitBlend;
+  const sitTarget = groundSeated ? 1 : 0;
+  groundSitBlend = lerp(groundSitBlend, sitTarget, 1 - Math.exp(-dt * 8));
+  if (Math.abs(groundSitBlend-sitTarget) < .003) groundSitBlend = sitTarget;
+  heroPose.shore = groundSitBlend;
   heroPose.lean += (clamp(-turnRate * sp * 0.035, -0.3, 0.3) - heroPose.lean) * (1 - Math.exp(-dt * 6));
-  heroPose.look = 0;
+  const astrid = hero.root.name === 'astrid';
+  heroPose.t += astrid ? 2.4 * groundSitBlend : 0;
+  heroPose.look = shoreLook(astrid) * groundSitBlend;
   heroPose.bob = 0;
   heroPose.tuck = 0;
-  heroPose.wind = 4 + sp;
+  heroPose.wind = lerp(4 + sp, shoreWind(), groundSitBlend);
   hero.update(dt, heroPose);
   if (res.stepped) sound.step(walker.pos, heroPose.run);
   if (res.jumped) sound.step(walker.pos, 1);
@@ -1323,7 +1330,8 @@ function step() {
     flight.bank += (rollIn * 0.85 - flight.bank) * (1 - Math.exp(-dt * 3));
     flight.heading += -flight.bank * dt * 1.22 * clamp(flight.speed / CRUISE, .52, 1.2);
     const pitchTarget = pitchIn * THREE.MathUtils.degToRad(80);
-    const pitchResponse = pitchTarget*flight.pitch<0 ? 6.8 : Math.abs(pitchIn)<.09 ? 6.1 : 4.95;
+    const pitchResponse = controls.stickPitch ? (Math.abs(pitchIn)<.09 ? 3.3 : 2.6)
+      : pitchTarget*flight.pitch<0 ? 6.8 : Math.abs(pitchIn)<.09 ? 6.1 : 4.95;
     flight.pitch += (pitchTarget-flight.pitch)*(1-Math.exp(-dt*pitchResponse));
     const targetSpeed = boosting ? BOOST : CRUISE;
     const response = flight.dipped ? .55 : boosting ? 3.2 : flight.speed < CRUISE - 8 ? 1.08 : 2.5;

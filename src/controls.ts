@@ -28,6 +28,7 @@ export class Controls {
   mode: SteerMode = "auto";
   /** 0 = calm (needs a big tilt), 1 = sharp (a small tilt is enough) */
   sensitivity = 0.5;
+  stickPitch = false;
   invert = false;
 
   orbitYaw = 0;
@@ -375,7 +376,12 @@ export class Controls {
 
     if (this.stick.id >= 0) {
       r = shape(this.stick.x, 0.07);
-      p = pitchCurve(this.stick.y, .042);
+      this.stickPitch = true;
+      const y = this.stick.y;
+      const travel = clamp((Math.abs(y) - .055) / .945, 0, 1);
+      p = Math.sign(y) * Math.pow(travel, lerp(2.7, 1.45, this.sensitivity));
+    } else if (Math.abs(p) > .015) {
+      this.stickPitch = false;
     }
 
     // keys ramp in so a short press is a small correction
@@ -386,7 +392,10 @@ export class Controls {
     this.keyAxis.x = ramp(this.keyAxis.x, kx);
     this.keyAxis.y = ramp(this.keyAxis.y, ky);
     if (kx || Math.abs(this.keyAxis.x) > 0.02) r = this.keyAxis.x;
-    if (ky || Math.abs(this.keyAxis.y) > 0.02) p = this.keyAxis.y;
+    if (ky || Math.abs(this.keyAxis.y) > 0.02) {
+      p = this.keyAxis.y;
+      this.stickPitch = false;
+    }
 
     // walking takes the stick or the keys as they are: no tilt, no ramp, no inverting
     let mx = 0;
