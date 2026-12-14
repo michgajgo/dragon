@@ -40,7 +40,7 @@ export function waterNormals() {
   if (!waterMap) {
     waterMap = new THREE.TextureLoader().load(asset('/textures/waternormals.jpg'));
     waterMap.wrapS = waterMap.wrapT = THREE.RepeatWrapping;
-    waterMap.anisotropy = 4;
+    waterMap.anisotropy = 8;
   }
   return waterMap;
 }
@@ -184,7 +184,9 @@ varying float vCompression;
 
 vec3 detail(vec2 uv, float t, float dist) {
   vec3 n0 = texture2D(uNormals, uv / 31.0 + vec2(t / 41.0, t / 57.0)).rgb;
-  vec3 n1 = texture2D(uNormals, mat2(.8,.6,-.6,.8)*uv / 13.0 - vec2(t / 37.0, -t / 29.0)).rgb;
+  mat2 twist=mat2(.8,.6,-.6,.8);
+  vec3 n1 = texture2D(uNormals, twist*uv / 13.0 - vec2(t / 37.0, -t / 29.0)).rgb;
+  n1.xy = (n1.xy-.5)*twist+.5;
   vec3 n2 = texture2D(uNormals, uv / 97.0 + vec2(-t / 160.0, t / 140.0)).rgb;
   vec3 n3 = texture2D(uNormals, uv / 5.3 + vec2(t / 19.0, t / 23.0)).rgb;
   // close by, a fine chop breaks the reflections into sparkle; without it the swell looks glossy, like oil
@@ -198,7 +200,7 @@ vec3 detail(vec2 uv, float t, float dist) {
 void main() {
   vec3 V = normalize(cameraPosition - vWorld);
   vec3 d = detail(vWorld.xz, uTime, vDist);
-  float detailAmt = mix(1.04, 0.29, smoothstep(26.0, 1500.0, vDist));
+  float detailAmt = mix(.91, 0.26, smoothstep(26.0, 1450.0, vDist));
   vec3 N = normalize(vNormal + vec3(d.x, 0.0, d.z) * detailAmt);
   if (dot(N, V) < 0.02) N = normalize(N + V * (0.02 - dot(N, V)));
 
@@ -210,13 +212,15 @@ void main() {
   sky = mix(vec3(dot(sky, vec3(0.3, 0.55, 0.15))), sky, mix(0.6, 1.0, smoothstep(60.0, 900.0, vDist)));
 
   float cosV = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.037 + 0.91 * pow(1.0 - cosV, 3.85);
+  float fresnel = 0.026 + 0.94 * pow(1.0 - cosV, 4.15);
   fresnel = mix(fresnel, 0.6, smoothstep(2500.0, 7000.0, vDist));
 
   // body colour: ambient from the sky above plus light scattered through the wave
   vec3 ambient = textureCube(uSky, vec3(0.0, 1.0, 0.0)).rgb;
   float diffuse = max(dot(N, L), 0.0) * 0.3 + 0.7;
   vec3 body = uDeep * diffuse * (0.5 + 0.8 * ambient);
+  // Short paths through crests are jade, the hollow between swells is blue.
+  body *= mix(vec3(.76,.72,1.06),vec3(.95,1.32,1.16),smoothstep(-1.65,1.7,vHeight));
   // the crests glow a little more than the troughs, without the troughs going black
   float crest = clamp(vHeight * 0.18 + 0.55, 0.3, 1.0);
   float through = pow(max(dot(V, -L + N * 0.6), 0.0), 3.0) * crest;
@@ -226,18 +230,23 @@ void main() {
 
   vec4 projected = uMirrorVP * vec4(vWorld.x,0.,vWorld.z,1.);
   if(uReflection > 0. && projected.w > 0. && vDist < 1600.) {
-    vec2 uv = .5 + .5*projected.xy/projected.w + N.xz*vec2(.036,.079);
+    vec2 tilt = (viewMatrix*vec4(N.x,0.,N.z,0.)).xz;
+    vec2 uv = .5 + .5*projected.xy/projected.w + tilt*vec2(.043,.104)*mix(.7,1.2,cosV);
     vec2 border = min(uv,1.-uv);
     float fade = smoothstep(0.,.055,min(border.x,border.y))*(1.-smoothstep(900.,1600.,vDist));
-    vec4 image = texture2D(uMirror,uv);
-    sky += (image.rgb-sky*image.a)*fade*.86*uReflection;
+    float blur = .00075+.0028*smoothstep(40.,550.,vDist);
+    vec4 image = texture2D(uMirror,uv)*.54;
+    image += (texture2D(uMirror,uv+vec2(blur,1.6*blur)) + texture2D(uMirror,uv-vec2(blur,1.6*blur)))*.23;
+    sky += (image.rgb-sky*image.a)*fade*.94*uReflection;
   }
   vec3 col = mix(body, sky, .1+.9*fresnel);
 
   // sun: tight core plus broad glitter
   vec3 H = normalize(L + V);
   float nh = max(dot(N, H), 0.0);
-  float spec = pow(nh, 1240.) * 13. + pow(nh, 184.) * .72;
+  // Broaden highlights smaller than a pixel rather than flashing on and off.
+  float variance=min(.86,6.*dot(fwidth(N),fwidth(N)));
+  float spec = pow(nh,1240.*(1.-variance)) * 11.5*(1.-variance) + pow(nh, 156.) * .74;
   col += uSunColor * spec * (1.0 - smoothstep(3000.0, 9000.0, vDist) * 0.5);
 
   // foam on the steep crests
@@ -257,7 +266,11 @@ void main() {
   float fog = 1.0 - exp(-pow(vDist * uFogDensity, 2.0));
   col = mix(col, hz, clamp(fog, 0.0, 1.0));
 
-  gl_FragColor = vec4(col, 1.0);
+  // The camera stays above the waves. Let the submerged silhouette show through
+  // the nearby water, retaining the reflected sky at glancing angles.
+  float transmit=(1.-smoothstep(12.,35.,vDist))*(1.-smoothstep(7.,16.,cameraPosition.y));
+  transmit *= smoothstep(.08,.39,V.y)*(1.-fresnel)*.73;
+  gl_FragColor = vec4(col, 1.-transmit);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -266,13 +279,17 @@ void main() {
 export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
   const normals = waterNormals();
 
-  const target = new THREE.WebGLRenderTarget(448,256);
+  const target = new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType});
   const mirror = new THREE.PerspectiveCamera(), vp = new THREE.Matrix4();
   const look = new THREE.Vector3(), clearColor = new THREE.Color();
+  const sea = new THREE.Plane(new THREE.Vector3(0,1,0),.025), cut = new THREE.Plane();
+  const clip = new THREE.Vector4(), corner = new THREE.Vector4();
+  const pixels = matchMedia('(pointer:coarse)').matches ? 155000 : 265000;
   mirror.layers.set(2);
   let last = -Infinity;
   const material = new THREE.ShaderMaterial({
     name:'ocean',
+    transparent:true,depthWrite:true,
     vertexShader: vertex,
     fragmentShader: fragment,
     uniforms: {
@@ -283,14 +300,21 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
       uMirror: {value:target.texture}, uMirrorVP:{value:vp}, uReflection:{value:0},
       uSunDir: { value: sunDir.clone() },
       uSunColor: { value: new THREE.Color(1.0, 0.73, 0.34).multiplyScalar(2.0) },
-      uDeep: { value: new THREE.Color(0x113e54) },
-      uScatter: { value: new THREE.Color(0x257480) },
+      uDeep: { value: new THREE.Color(0x0b425e) },
+      uScatter: { value: new THREE.Color(0x238285) },
       uFogDensity: { value: 0.00016 },
     },
   });
   const mesh = new THREE.Mesh(polarGrid(194, 208, 5.4, 14000), material);
   mesh.frustumCulled = false;
   mesh.receiveShadow = false;
+  mesh.renderOrder = -4;
+  // An opaque deep-water backing behind the transparent patch prevents the
+  // celestial sphere from being visible straight down in open water.
+  const abyss = new THREE.Mesh(new THREE.PlaneGeometry(680,680),new THREE.MeshBasicMaterial({color:0x105468,fog:false}));
+  abyss.rotation.x=-Math.PI/2;
+  abyss.position.y=-23;
+  mesh.add(abyss);
 
   // CPU copy of the swell so things can sit on / react to the water
   const heightAt = (x: number, z: number, t: number) => {
@@ -309,9 +333,13 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
     heightAt,
     reflect(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.PerspectiveCamera) {
       const y=camera.position.y, now=performance.now();
-      const strength=THREE.MathUtils.smoothstep(y,0,2)*(1-THREE.MathUtils.smoothstep(y,230,400));
+      abyss.visible=y<16;
+      const strength=THREE.MathUtils.smoothstep(y,.2,2)*(1-THREE.MathUtils.smoothstep(y,230,400));
       material.uniforms.uReflection.value=strength;
-      if(!strength || now-last<40) return;
+      if(!strength || now-last<(y<70?32:49)) return;
+      const width=Math.min(864,Math.round(Math.sqrt(pixels*camera.aspect)));
+      const height=Math.min(864,Math.round(Math.sqrt(pixels/camera.aspect)));
+      if (target.width!==width || target.height!==height) target.setSize(width,height);
       last=now;
       mirror.position.copy(camera.position).setY(-y);
       camera.getWorldDirection(look); look.y*=-1;
@@ -319,6 +347,17 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
       mirror.lookAt(look.add(mirror.position));
       mirror.projectionMatrix.copy(camera.projectionMatrix);
       mirror.updateMatrixWorld();
+      // The reflected camera looks up from below; clip its near plane to the
+      // sea. Otherwise underwater tile backs make giant stair-step shadows.
+      cut.copy(sea).applyMatrix4(mirror.matrixWorldInverse);
+      clip.set(cut.normal.x,cut.normal.y,cut.normal.z,cut.constant);
+      corner.set(Math.sign(clip.x),Math.sign(clip.y),1,1).applyMatrix4(camera.projectionMatrixInverse);
+      const span=clip.dot(corner);
+      if(span<=.0001) { material.uniforms.uReflection.value=0; last=-Infinity; return; }
+      clip.multiplyScalar(2/span);
+      const e=mirror.projectionMatrix.elements;
+      e[2]=clip.x; e[6]=clip.y; e[10]=clip.z+1; e[14]=clip.w;
+      mirror.projectionMatrixInverse.copy(mirror.projectionMatrix).invert();
       vp.multiplyMatrices(mirror.projectionMatrix,mirror.matrixWorldInverse);
       const previous=renderer.getRenderTarget(), alpha=renderer.getClearAlpha(), shadows=renderer.shadowMap.autoUpdate;
       renderer.getClearColor(clearColor);

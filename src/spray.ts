@@ -327,18 +327,18 @@ export class Spray {
   }
 
   /** Something big hitting the sea: a crown of droplets, a column, a mist cloud and a foam ring. */
-  splash(at: THREE.Vector3, power: number) {
+  splash(at: THREE.Vector3, power: number, low = false) {
     const p = Math.min(power, 2);
-    const drops = Math.floor(700 * p);
+    const drops = Math.floor((low ? 180 : 700) * p);
     for (let k = 0; k < drops; k++) {
       const a = Math.random() * Math.PI * 2;
-      const column = Math.random() < 0.3;
+      const column = !low && Math.random() < 0.3;
       const out = column ? rand(0, 2.5) : rand(3, 10) * Math.sqrt(p);
-      const up = column ? rand(10, 22) * p : rand(5, 14) * p;
+      const up = (low ? rand(2, 6) : column ? rand(10, 22) : rand(5, 14)) * p;
       const r = column ? rand(0, 0.8) : rand(0.8, 2.4);
       this.emit(DROP, at.x + Math.cos(a) * r, at.y, at.z + Math.sin(a) * r, Math.cos(a) * out, up, Math.sin(a) * out, rand(1.2, 2.6), rand(0.06, 0.16) * (column ? 1.3 : 1));
     }
-    const mist = Math.floor(60 * p);
+    const mist = Math.floor((low ? 9 : 60) * p);
     for (let k = 0; k < mist; k++) {
       const a = Math.random() * Math.PI * 2;
       const r = rand(0, 3);

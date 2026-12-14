@@ -15,6 +15,7 @@ import { createFigure, type FigurePose } from "./hiccup";
 import { createGrass } from "./grass";
 import { Walker, WALK, runAmount, type Obstacle } from "./walker";
 import { Companion } from './companion';
+import { rearSeat } from './tandem';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>("scene");
@@ -208,6 +209,7 @@ let hero = riders[0];
  * grip stands on it, so both turn with the neck when it looks about. Its origin is the top of the seat.
  */
 const saddleFrame = new THREE.Group();
+const passenger = rearSeat(saddleFrame,riders[1]);
 const seatSpot = new THREE.Vector3();
 /** the stirrup treads (left first), in the dragon's space */
 const stirrups: [THREE.Vector3, THREE.Vector3] = [new THREE.Vector3(), new THREE.Vector3()];
@@ -259,6 +261,7 @@ function standInStirrups(weight: number) {
   hero.plant(limbW, weight, soleQ, kneeW);
 }
 const BELLY = 1.25; // dragon centre to belly
+const DIVE_DEPTH = 3.8; // metres below the local wave, measured at the body centre
 
 // ---------- on the ground: land, climb off, walk about, climb back on, take off ----------
 type Mode = "fly" | "landing" | "landed" | "takeoff" | "dismount" | "walk" | "mount";
@@ -289,8 +292,8 @@ const seatW = new THREE.Vector3();
 const seatQ = new THREE.Quaternion();
 
 // Flight physics is in m/s, including drag in water, impacts and take-off.
-const CRUISE = 230 / 3.6;
-const BOOST = 270 / 3.6;
+const CRUISE = 250 / 3.6;
+const BOOST = 300 / 3.6;
 const flight = {
   heading: 0,
   pitch: 0,
@@ -508,32 +511,58 @@ function pick(e:Pick<PointerEvent,'clientX'|'clientY'>) {
   });
   return pickRay.intersectObjects(meshes,false)[0]?.object.userData.choice ?? -1;
 }
-let pressed=-1, pressX=0, pressY=0;
+const taps=new Map<number,{index:number;x:number;y:number}>();
+let pending=-1, soloTimer=0;
+function cancelPick() {
+  clearTimeout(soloTimer);
+  pending=-1;
+  taps.clear();
+}
 canvas.addEventListener('pointerdown',e=>{
-  pressX=e.clientX; pressY=e.clientY;
-  pressed=e.isPrimary && e.button===0 ? pick(e) : -1;
+  if(screen!=='title' || e.button!==0) return;
+  const index=pick(e);
+  if(index>=0) taps.set(e.pointerId,{index,x:e.clientX,y:e.clientY});
+  else if(!e.isPrimary) cancelPick();
 });
 canvas.addEventListener('pointermove',e=>{
-  if (pressed>=0 && Math.hypot(e.clientX-pressX,e.clientY-pressY)>7) pressed=-1;
+  const tap=taps.get(e.pointerId);
+  if(tap && Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>9) cancelPick();
   if(screen==='title' && e.pointerType==='mouse') canvas.style.cursor=e.buttons?'grabbing':pick(e)>=0?'pointer':'grab';
 });
-canvas.addEventListener('pointercancel',()=>{pressed=-1;});
+canvas.addEventListener('pointercancel',cancelPick);
+window.addEventListener('blur',cancelPick);
 canvas.addEventListener('pointerup',e=>{
   if (screen==='title') canvas.style.cursor='';
-  if(!e.isPrimary || pressed<0) return;
-  const index=pressed;
-  pressed=-1;
-  if(pick(e)!==index) return;
-  choose(index);
+  const tap=taps.get(e.pointerId);
+  taps.delete(e.pointerId);
+  if(!tap || pick(e)!==tap.index) return;
+  const both=[...taps.values()].some(o=>o.index!==tap.index);
+  selectRider(both?2:tap.index);
 });
+// A chord on a touch screen, two successive clicks, or 3 all start a pair.
+// Unlock audio and tilt in the actual gesture, even for the delayed solo start.
+function selectRider(index:number){
+  if(screen!=='title' || !dragon || !riders[index===1?1:0].root.userData.ready) return;
+  sound.unlock();
+  controls.requestTilt();
+  if(index===2 || (pending>=0 && pending!==index)) {
+    if (riders.every(f=>f.root.userData.ready)) choose(2);
+    return;
+  }
+  if(pending===index) return choose(index);
+  pending=index;
+  soloTimer=window.setTimeout(()=>choose(index),760);
+}
 function choose(index:number){
-  hero.root.removeFromParent();
-  hero=riders[index];
+  cancelPick();
+  if(screen!=='title') return;
+  for(const rider of riders) rider.root.removeFromParent();
+  hero=riders[index===1?1:0];
+  hero.root.traverse(o=>o.layers.enable(2));
+  passenger.set(index===2);
   seat.y=-hero.seat+.02;
   seatRider();
   startPlay(true);
-  sound.unlock();
-  controls.requestTilt();
 }
 
 function openSettings() {
@@ -592,9 +621,8 @@ settingsEl.addEventListener("click", (e) => {
 window.addEventListener("keydown", (e) => {
   if(screen==='play' && mode==='walk' && !e.repeat && e.code==='Space') jumpQueued=true;
   if(screen==='play' && mode==='landed' && !e.repeat && e.code==='Space') startTakeoff();
-  if(screen==='title' && !e.repeat && (e.code==='Digit1'||e.code==='Digit2')) {
-    const i=e.code==='Digit1'?0:1;
-    if(dragon && riders[i].root.userData.ready) choose(i);
+  if(screen==='title' && !e.repeat && /^(Digit|Numpad)[123]$/.test(e.code)) {
+    selectRider(Number(e.code.at(-1))-1);
     return;
   }
   if (!settingsEl.hidden) {
@@ -806,11 +834,11 @@ function titleFrame(dt: number, dtReal: number) {
   if (!figureFailed && titlePair.some(f => !f.root.userData.ready)) return;
   idlePose.t = t;
   // now and then a slow look along the coast
-  idlePose.look = shoreLook(false);
+  idlePose.look = pending===0?-.45:shoreLook(false);
   idlePose.wind = shoreWind();
   const wt = (window as unknown as { __walkTest?: Partial<FigurePose> }).__walkTest;
   titleFigure.update(dt, wt ? { ...idlePose, ...wt } : idlePose);
-  titlePair[1].update(dt,{...idlePose,t:t+2.4,look:shoreLook(true)});
+  titlePair[1].update(dt,{...idlePose,t:t+2.4,look:pending===1?.45:shoreLook(true)});
   const w = titleSpot;
   w.updateMatrixWorld();
   const W = Math.max(1,window.innerWidth);
@@ -944,7 +972,7 @@ function seatRider() {
   if (dragon && hero.root.parent !== saddleFrame) saddleFrame.add(hero.root);
   hero.root.position.copy(seat);
   hero.root.rotation.set(0, 0, 0);
-  Object.assign(heroPose, { sit: 1, air: 0, crouch: 0, speed: 0, run: 0, lean: 0, look: 0 });
+  Object.assign(heroPose, { sit: 1, shore:0, air: 0, crouch: 0, speed: 0, run: 0, lean: 0, look: 0, tuck:0, bob:0 });
 }
 /** where the saddle is in the world right now */
 function saddleWorld(p: THREE.Vector3, q: THREE.Quaternion) {
@@ -1065,7 +1093,7 @@ function startDismount() {
   const feetY = stand.pos.y - stand.height;
   let found = false;
   // beside the saddle on the left, else the right, else a little further along
-  search: for (const [s, f] of [[1, 0.4], [-1, 0.4], [1, -1.2], [-1, -1.2], [1, 2], [-1, 2]]) {
+  search: for (const [s, f] of [[1, 1.18], [-1, 1.18], [1, 2], [-1, 2], [1, .4], [-1, .4], [1, -1.2], [-1, -1.2]]) {
     for (const r of [2.2, 2.9, 3.7]) {
       const x = stand.pos.x + lx * s * r + fx * f;
       const z = stand.pos.z + lz * s * r + fz * f;
@@ -1192,21 +1220,23 @@ function walkStep(dt: number) {
 }
 
 /** the camera follows the dragon in the air */
-function chaseCamera(dt: number, dtReal: number) {
+function chaseCamera(dt: number, dtReal: number, depth: number) {
   // chase view you can swing 360° around the dragon
   cam.heading += wrapPi(flight.heading - cam.heading) * (1 - Math.exp(-dt * 3));
   const rush = smooth(CRUISE, BOOST, flight.speed);
   const distTarget = (14.5 + rush * 1.8) * controls.zoom;
   cam.dist += (distTarget - cam.dist) * (1 - Math.exp(-dtReal * 2.5));
-  const elev = clamp(0.25 - flight.pitch * 0.3 + controls.orbitPitch, -0.6, 1.45);
+  const dive = smooth(-1.4,DIVE_DEPTH,depth);
+  const elev = clamp(0.25 - flight.pitch * 0.3 + controls.orbitPitch + dive*.35, -0.6, 1.45);
   const az = cam.heading + Math.PI + controls.orbitYaw;
   camera.position
     .set(Math.sin(az) * Math.cos(elev), Math.sin(elev), Math.cos(az) * Math.cos(elev))
     .multiplyScalar(cam.dist)
     .add(player.position);
   const facing = Math.max(0, Math.cos(controls.orbitYaw)) * (1 - Math.min(1, Math.abs(controls.orbitPitch)));
-  camLook.copy(player.position).addScaledVector(fwd, 9 * facing);
-  camLook.y += 1.5;
+  camera.position.y=Math.max(camera.position.y,waterAt(camera.position.x,camera.position.z)+1.1+dive*1.6);
+  camLook.copy(player.position).addScaledVector(fwd, (9 - 6*dive) * facing);
+  camLook.y += 1.5 - dive;
   camera.up.copy(UP);
   camera.lookAt(camLook);
   camera.rotateZ(-flight.bank * 0.35 * facing);
@@ -1332,7 +1362,9 @@ function step() {
     // flight model: positive bank = right wing down; heading decreases toward screen-right (-X)
     flight.bank += (rollIn * 0.85 - flight.bank) * (1 - Math.exp(-dt * 3));
     flight.heading += -flight.bank * dt * 1.22 * clamp(flight.speed / CRUISE, .52, 1.2);
-    const pitchTarget = pitchIn * THREE.MathUtils.degToRad(80);
+    // Ease into a level swim near maximum depth, still allowing an immediate climb.
+    const depthMix=smooth(.4,DIVE_DEPTH-.35,water-player.position.y);
+    const pitchTarget = pitchIn * THREE.MathUtils.degToRad(80) * (pitchIn<0 ? 1-.92*depthMix : 1);
     const pitchResponse = controls.stickPitch ? (Math.abs(pitchIn)<.09 ? 3.3 : 2.6)
       : pitchTarget*flight.pitch<0 ? 6.8 : Math.abs(pitchIn)<.09 ? 6.1 : 4.95;
     flight.pitch += (pitchTarget-flight.pitch)*(1-Math.exp(-dt*pitchResponse));
@@ -1356,17 +1388,17 @@ function step() {
     // the sea: the belly may dip in, the ceiling sits above the clouds
     water = world.ocean.heightAt(px, pz, t);
     const vDown = -fwd.y * flight.speed - flight.heave;
-    // The dragon can plunge in up to its back. Water is heavy: the surface slaps the body on the way in (the
-    // steeper, the harder), the drag grows with the square of the speed so a fast dive brakes hard, and
-    // buoyancy by how deep it sits floats it back up with the water damping the bob, nose rising.
-    const sub = clamp((water + BELLY - player.position.y) / (BELLY + 0.7), 0, 1);
+    // Keep the impact at the surface, but let momentum carry the wings below it.
+    const depth=water-player.position.y;
+    const sub = clamp((depth + BELLY) / (BELLY + .85), 0, 1);
+    const deep = smooth(.55,DIVE_DEPTH,depth);
     if (sub > 0) {
       if (!flight.dipped && vDown > 2) flight.speed *= 1 - clamp(vDown / 45, 0, 0.3);
-      flight.speed = Math.max(6, flight.speed - sub * (4 + 0.011 * flight.speed * flight.speed) * dt);
-      flight.heave += (sub * 15 - flight.heave * (1.5 + 4 * sub)) * dt;
+      flight.speed = Math.max(6, flight.speed - sub * (4 + (.011+.008*deep) * flight.speed * flight.speed) * dt);
+      flight.heave += (sub * (11+9*deep) - flight.heave * (1.5 + 4 * sub)) * dt;
       flight.wet = Math.min(1, flight.wet + sub * dt * 1.5);
-      const lift = 0.1 + sub * 0.25;
-      if (flight.pitch < lift) flight.pitch += (lift - flight.pitch) * (1 - Math.exp(-dt * (1.5 + sub * 4)));
+      const lift = .055 + sub * .14 + deep * .095;
+      if (flight.pitch < lift) flight.pitch += (lift - flight.pitch) * (1 - Math.exp(-dt * (1.3 + sub * 2.8 + deep*4.5)));
     } else {
       // out of the water the pop settles back into the glide, and the body drips dry
       flight.heave *= Math.exp(-dt * 2.4);
@@ -1374,8 +1406,8 @@ function step() {
     }
     flight.dipped = sub > 0;
     player.position.y += flight.heave * dt;
-    if (player.position.y < water - 0.7) {
-      player.position.y = water - 0.7;
+    if (player.position.y < water - DIVE_DEPTH) {
+      player.position.y = water - DIVE_DEPTH;
       flight.heave = Math.max(0, flight.heave);
     }
     if (player.position.y > 650) {
@@ -1383,17 +1415,17 @@ function step() {
       if (flight.pitch > 0) flight.pitch *= 0.6;
     }
     clear = player.position.y - BELLY - water;
-    skim = clamp(1 - clear / 1.6, 0, 1);
+    skim = clamp(1 - clear / 1.6, 0, 1) * (1-.88*deep);
     flight.speed -= skim * dt * 5;
     skimAt.set(px - fwd.x * 1.5, water, pz - fwd.z * 1.5);
-    if (dt > 0) world.spray.skim("body", skimAt, fwd, flight.speed, skim, dt, 1.7);
+    if (dt > 0) world.spray.skim("body", skimAt, fwd, flight.speed, skim * .52, dt, 1.7);
 
-    if (sub > 0.15 && dt > 0) world.spray.skim("bow", tmp.set(px + fwd.x * 2.5, water, pz + fwd.z * 2.5), fwd, flight.speed, sub * 1.6, dt, 2.4);
+    if (sub > 0.15 && dt > 0) world.spray.skim("bow", tmp.set(px + fwd.x * 2.5, water, pz + fwd.z * 2.5), fwd, flight.speed, sub * (.65-.58*deep), dt, 2.4);
     flight.splashCd -= dt;
-    if (clear < 0 && vDown > 3 && flight.splashCd <= 0) {
+    if (clear < 0 && depth < 1.6 && vDown > 3 && flight.splashCd <= 0) {
       const power = clamp(vDown / 12, 0.5, 1.9);
       tmp.set(px, water, pz);
-      world.spray.splash(tmp, power);
+      world.spray.splash(tmp, power, true);
       sound.splash(tmp, power);
       flight.shake = Math.max(flight.shake, 0.35 * power);
       flight.splashCd = 0.8;
@@ -1497,7 +1529,7 @@ function step() {
   // Wings: beat harder when climbing or boosting, glide when diving. The phase is integrated, so a
   // change in tempo bends the rhythm smoothly instead of jumping. Folded on the ground, they rest.
   if (flying) {
-    const flapTarget = clamp(0.35 + pitchIn * 0.45 + (boosting ? 0.4 : 0) - Math.max(0, -pitchIn) * 0.3, 0.08, 0.92);
+    const flapTarget = flight.dipped ? .11 : clamp(0.35 + pitchIn * 0.45 + (boosting ? 0.4 : 0) - Math.max(0, -pitchIn) * 0.3, 0.08, 0.92);
     flight.flap += (Math.max(flapTarget, flight.lift / 9) - flight.flap) * (1 - Math.exp(-dt * 1.3));
   }
   flight.phase += (4.18 + flight.flap * 2.18) * dt * (1 - smooth(0,1,fold.wings));
@@ -1520,6 +1552,7 @@ function step() {
       look: dragonLook,
       gait: companion.gait,
       stride: companion.phase,
+      wet:flight.wet,
     });
   }
   followSaddle();
@@ -1537,11 +1570,18 @@ function step() {
     heroPose.bob = beat * amp;
     heroPose.wind = Math.max(4, flight.speed);
     heroPose.lean = flight.bank * 0.25;
-    hero.root.position.set(seat.x, seat.y + beat * 0.03 * amp - heroPose.tuck! * 0.02, seat.z);
     hero.root.rotation.set(-flight.recoil * 0.6 + flight.pitch * 0.12, -flight.bank * 0.08, flight.bank * 0.14);
+    hero.root.position.set(0,-hero.seat,0).applyQuaternion(hero.root.quaternion);
+    hero.root.position.y+=.02 + beat * .024 * amp - heroPose.tuck! * .02;
+    hero.root.position.z+=seat.z;
     hero.update(dt, heroPose);
     standInStirrups(1);
     holdGrip(1);
+  }
+
+  if(passenger.active) {
+    const hold=mode==='walk'?0:mode==='dismount'?1-smooth(0,.23,modeT/hop.dur):mode==='mount'?smooth(.75,1,modeT/hop.dur):1;
+    passenger.update(dt,hero,heroPose,hold,dragonLook);
   }
 
   // wingtips
@@ -1555,13 +1595,13 @@ function step() {
   if (dt > 0 && flying) {
     for (const [tip, key] of [[tipL, "tipL"], [tipR, "tipR"]] as const) {
       const hw = world.ocean.heightAt(tip.x, tip.z, t);
-      const s = clamp(1 - (tip.y - hw) / 0.7, 0, 2.2);
+      const s = clamp(1 - (tip.y - hw) / 0.7, 0, 2.2)*(1-smooth(.85,3.5,hw-tip.y));
       if (s > 0) {
         world.spray.skim(key, tmp.set(tip.x, hw, tip.z), fwd, flight.speed, s * 0.85, dt, 0.5 + Math.max(0, s - 1) * 0.6);
         tipSkim = Math.max(tipSkim, Math.min(1, s));
         // the wing cutting in: a burst of spray right away, not only the trail behind it
-        if (tipWet[key] < 0.5 && s > 0.8) {
-          world.spray.splash(tmp, 0.35 + Math.min(1, flight.speed / 60) * 0.4);
+        if (tipWet[key] < 0.5 && s > 0.8 && hw-tip.y<1.4) {
+          world.spray.splash(tmp, 0.35 + Math.min(1, flight.speed / 60) * 0.4, true);
           sound.splash(tmp, 0.5);
         }
       }
@@ -1591,7 +1631,7 @@ function step() {
       const k = 0.3 + flight.flap * 0.7;
       sound.flap(tipL, k);
       sound.flap(tipR, k);
-      if (clear < 10) world.spray.downwash(tmp.set(px, water, pz), (1 - clear / 10) * k);
+      if (clear < 10 && clear > -BELLY) world.spray.downwash(tmp.set(px, water, pz), (1 - clear / 10) * k);
     }
   }
 
@@ -1611,7 +1651,7 @@ function step() {
   // ---------- camera ----------
   if (mode === "walk" || mode === "dismount") walkCamera(dt, dtReal);
   else if (mode === "landed" || mode === "mount") standCamera(dt, dtReal);
-  else chaseCamera(dt, dtReal);
+  else chaseCamera(dt, dtReal,water-player.position.y);
   camFrom.apply(dtReal);
   const camWater = world.ocean.heightAt(camera.position.x, camera.position.z, t);
   const camGround = world.island.heightAt(camera.position.x, camera.position.z);
@@ -1670,7 +1710,8 @@ function step() {
       $("spd").textContent = Math.round(walker.speed * 3.6).toString();
     } else {
       const ground = Math.max(water, world.island.heightAt(px, pz));
-      $("alt").textContent = Math.max(0, Math.round(player.position.y - (standing ? stand.height : BELLY) - ground)).toString();
+      const submerged=flying && player.position.y<water-.5;
+      $("alt").textContent = (submerged ? Math.round(player.position.y-water) : Math.max(0, Math.round(player.position.y - (standing ? stand.height : BELLY) - ground))).toString();
       $("spd").textContent = Math.round(flight.speed * 3.6).toString();
     }
     if (quality.fps) $("fps").textContent = `${Math.round(quality.fps)} fps`;
@@ -1732,6 +1773,7 @@ window.__game = {
     return dragon;
   },
   get hero(){return hero;},
+  get passenger(){return passenger.active?riders[1]:null;},
   titlePair,
   titleFigure,
   /** debug: draw the next n frames (with ?norender) */

@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { asset } from "./asset";
+import { dragonMaterials, sculpt } from './dragonDetail';
+import { refineSkin } from './figureDetail';
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 type BoneRig = { bone: THREE.Bone; rest: THREE.Quaternion };
@@ -36,6 +38,7 @@ export type AnimState = {
   look?: number;
   gait?: number;
   stride?: number;
+  wet?: number;
 };
 
 const loader = new GLTFLoader();
@@ -71,14 +74,15 @@ export function load(url: string, onProgress: (p: number) => void) {
 // fine radial fibres, a narrow vertical slit and a dark ring so the low-poly lens reads round. A wet
 // clearcoat catches the sky; a little glow keeps the iris readable at dusk.
 const EYE = { centreX: 0.129, centreY: 0.663, centreZ: 1.525, axisX: 0.723, axisZ: 0.691, halfW: 0.068, halfH: 0.075 };
-function eyeMaterial() {
-  const mat = new THREE.MeshPhysicalMaterial({ roughness: 0.3, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.06, envMapIntensity: 0.7 });
+function eyeMaterial(expression: THREE.IUniform<THREE.Vector4>) {
+  const mat = new THREE.MeshPhysicalMaterial({ name:'iris', roughness: 0.23, metalness: 0, clearcoat: 0.72, clearcoatRoughness: 0.075, envMapIntensity: 0.72 });
   mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uEye=expression;
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vEyeP;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvEyeP = position;");
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vEyeP;")
+      .replace("#include <common>", "#include <common>\nvarying vec3 vEyeP; uniform vec4 uEye;")
       .replace(
         "#include <color_fragment>",
         /* glsl */ `#include <color_fragment>
@@ -88,21 +92,27 @@ function eyeMaterial() {
         vec3 eyeAcross = normalize(cross(eyeAxis, vec3(0.0, 1.0, 0.0)));
         float eu = dot(eyeRel, eyeAcross) / ${EYE.halfW};
         float ev = eyeRel.y / ${EYE.halfH};
+        vec2 lens=vec2(eu,ev);
+        float lid=smoothstep(.40-.51*uEye.x,.50-.51*uEye.x,abs(ev+.078)+eu*eu*.13);
+        eu -= uEye.y;
+        ev -= uEye.z;
         float er = length(vec2(eu, ev));
         float ea = atan(ev, eu);
         vec3 eyeIris = mix(vec3(0.7, 0.85, 0.17), vec3(0.26, 0.6, 0.027), smoothstep(0.1, 0.6, er));
         eyeIris = mix(eyeIris, vec3(0.033, 0.15, 0.007), smoothstep(0.55, 0.86, er));
         float fib = 0.5 + 0.5 * sin(ea * 37.0 + 2.5 * sin(ea * 6.0 + er * 9.0));
         eyeIris *= 0.84 + 0.3 * fib * (1.0 - smoothstep(0.65, 0.88, er));
-        float eyeRim = smoothstep(0.82, 0.96, er);
+        float eyeRim = max(lid,smoothstep(.73, .93, length(lens)));
         eyeIris *= 1.0 - smoothstep(0.84, 0.97, er) * 0.94;
         float slitH = 0.78;
-        float slitW = 0.14 * pow(max(1.0 - abs(ev) / slitH, 0.0), 0.7);
+        float slitW = uEye.w * pow(max(1.0 - pow(abs(ev) / slitH,2.), 0.0), 0.62);
         float eyeAA = fwidth(eu) * 1.2 + 0.004;
         float eyePupil = (1.0 - smoothstep(slitW - eyeAA, slitW + eyeAA, abs(eu))) * step(abs(ev), slitH);
         eyeIris *= 1.0 - (1.0 - smoothstep(slitW, slitW + 0.24, abs(eu))) * step(abs(ev), slitH + 0.1) * 0.5;
-        eyeIris = mix(eyeIris, vec3(0.004), eyePupil);
-        diffuseColor.rgb = eyeIris;`,
+        eyeIris = mix(eyeIris, vec3(.001,.002,.004), eyePupil);
+        float shine=1.-smoothstep(.064,.126+eyeAA*.42,length((lens-vec2(-.155,.069))*vec2(.84,1.22)));
+        shine+=.42*(1.-smoothstep(.021,.058+eyeAA*.22,length(lens-vec2(.034,-.046))));
+        diffuseColor.rgb = mix(eyeIris,vec3(.011,.016,.028),eyeRim);`,
       )
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(roughnessFactor, 0.12, eyePupil), 0.9, eyeRim);")
       // the lens edge sticks out of the head: keep it dull and dark like the lid, not a shiny bezel
@@ -115,7 +125,8 @@ function eyeMaterial() {
           material.clearcoat *= 1.0 - eyeRim;
         #endif`,
       )
-      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance = eyeIris * 0.5 * (1.0 - eyePupil);");
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+        totalEmissiveRadiance = (eyeIris * .61 * (1. - eyePupil)+shine*vec3(1.7,1.96,2.05))*(1.-eyeRim);`);
   };
   return mat;
 }
@@ -155,7 +166,7 @@ function dropInnerDome(geo: THREE.BufferGeometry) {
 }
 
 /** the wings folded on the ground: tuned by eye from the side and from above (debug ?pose=land) */
-export const LAND_FOLD = { lift: -0.25, sweep: 1.0, curl: 0, fold: -1.6, tipCurl: 0, tipFold: -0.6 };
+export const LAND_FOLD = { lift:.15, sweep:.42, curl:.05, fold:.90, tipCurl:1.29, tipFold:-.51 };
 
 const tmpQ = new THREE.Quaternion();
 const tmpQ2 = new THREE.Quaternion();
@@ -233,34 +244,10 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
   root.add(pivot);
   root.updateMatrixWorld(true);
 
-  // Materials: night-black scales, leather harness, glowing eyes. The model is built to be seen from
-  // both sides (eyelids, snout, wing membranes have faces that point inward), so draw both.
-  // A staggered field of overlapping pebbled scales: the centres catch the sky,
-  // the narrow seams remain rough. Mip filtering takes over at chase distance.
-  const pixels=new Uint8Array(256*256*4);
-  for(let j=0;j<256;j++) for(let i=0;i<256;i++) {
-    const k=(j*256+i)*4;
-    const x=((i+(Math.floor(j/16)%2)*8)%16-7.5)/8,y=(j%16-7.5)/8;
-    const dome=Math.max(0,1-x*x-y*y);
-    pixels[k]=Math.round(58+175*Math.sqrt(dome)); pixels[k+1]=Math.round(174-dome*67);pixels[k+3]=255;
-  }
-  const grain=new THREE.DataTexture(pixels,256,256);
-  grain.wrapS=grain.wrapT=THREE.RepeatWrapping;grain.repeat.set(10,10);
-  grain.generateMipmaps=true;grain.minFilter=THREE.LinearMipmapLinearFilter;grain.magFilter=THREE.LinearFilter;grain.needsUpdate=true;
-  const scales = new THREE.MeshPhysicalMaterial({
-    name:'scales',
-    side: THREE.DoubleSide,
-    color: 0x181c26,
-    bumpMap:grain,bumpScale:.0038,roughnessMap:grain,roughness:.91,
-    metalness: 0.0,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.55,
-    sheen: 0.6,
-    sheenColor: new THREE.Color(0x2a3550),
-    sheenRoughness: 0.5,
-  });
-  const leather = new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.78, metalness: 0.05, side: THREE.DoubleSide });
-  const eyes = eyeMaterial();
+  const wet={value:0}, expression={value:new THREE.Vector4(0,0,0,.27)};
+  const {scales,leather}=dragonMaterials(wet);
+  const eyes = eyeMaterial(expression);
+  let skin:THREE.SkinnedMesh|undefined;
   let harness = null as THREE.SkinnedMesh | null;
   model.traverse((o) => {
     const m = o as THREE.Mesh;
@@ -274,12 +261,17 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
       m.material = eyes;
       dropInnerDome(m.geometry);
       smoothEyeNormals(m.geometry);
+      m.geometry=refineSkin(m.geometry,.9);
       // under a low sun the faceted lens shadows itself in a hard line across the iris
       m.castShadow = m.receiveShadow = false;
     } else if (m.geometry.attributes.position.count === 9011 || name.includes("harness")) {
       m.material = leather;
       harness = m as THREE.SkinnedMesh;
-    } else m.material = scales;
+    } else {
+      m.material=scales;
+      skin=m as THREE.SkinnedMesh;
+      sculpt(skin);
+    }
   });
 
   // Saddle: on the top of the back just behind the wing roots (found by casting down onto the body)
@@ -288,16 +280,30 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
   const saddle = new THREE.Vector3(0, back.y + targetLen * 0.03, back.z + targetLen * 0.01);
   const mouth = new THREE.Vector3(0, headL.y, box.max.z - centre.z + 0.2);
 
+  // The lens, lids, forehead, teeth and jaw were sibling rigs. Pivoting just
+  // the skull slid the eyes out of their sockets during a climb or a blast.
+  const neck=B('bn_neck_04')!.bone;
+  const skull=new THREE.Bone();
+  skull.position.copy(B('bn_head_0129')!.bone.position);
+  for (const child of [...neck.children]) {
+    child.position.sub(skull.position);
+    skull.add(child);
+  }
+  neck.add(skull);
+  const wings=['L','R'].map((side,i)=>{
+    const w=(part:string)=>B(`bn_${side}wing${part}`);
+    return {sign:i===0?1:-1,root:B(i===0?'hp_root_02':'hp_root_002'),
+      elbows:['2_0','2_001','2_002'].map(w), wrists:['3_0','4_0','5_0'].map(w),
+      tips:['3_1_','3_2_','3_4_'].map(w), fingers:['4_1_','5_1_'].map(w),
+      web:w('6_'), flank:B(`bn_${side}flap`),
+      ear:B(`bn_barbatana${i?1:3}_0`),earTip:B(`bn_barbatana${i?1:3}_1_`),
+      sideFin:B(`bn_barbatana${i?5:4}_0`),
+    };
+  });
   const rig = {
-    lRoot: B("hp_root_02"),
-    rRoot: B("hp_root_002"),
-    lW2: [B("bn_Lwing2_0"), B("bn_Lwing2_001"), B("bn_Lwing2_002")],
-    rW2: [B("bn_Rwing2_0"), B("bn_Rwing2_001"), B("bn_Rwing2_002")],
-    lW3: B("bn_Lwing3_0"),
-    rW3: B("bn_Rwing3_0"),
-    jaw: B("bn_mouth_092"),
+    jaws: [B('bn_mouth_092'),B('bn_mouth_001')],
     neck: B("bn_neck_04"),
-    head: B("bn_head_0129"),
+    head: {bone:skull,rest:skull.quaternion.clone()},
     spine: ["bn_spine2_021", "bn_spine3_002", "bn_spine4", "bn_spine5", "bn_spine6", "bn_spine7", "bn_spine8"].map(B),
     tailFins: [B("bn_LBflap"), B("bn_RBflap")],
     legs: ["bn_LFleg1", "bn_RFleg1", "bn_LBleg1", "bn_RBleg1"].map(B),
@@ -322,25 +328,47 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
     const elbow = THREE.MathUtils.smootherstep(fold,.065,.98);
     const tip = THREE.MathUtils.smootherstep(fold,.15,1);
     const air = 1 - land;
-    const wave = s.phase + .16*Math.sin(s.phase-.6)*s.flap;
+    const wave = s.phase + .18*Math.sin(s.phase-.6)*s.flap;
     const beat = Math.sin(wave);
-    const lag = Math.sin(wave - .69);
-    const amp = THREE.MathUtils.lerp(.055,.53,THREE.MathUtils.smoothstep(s.flap,0,1))*air;
-    const glideLift = 0.08 * s.glide * air;
+    const amp = THREE.MathUtils.lerp(.09,.535,THREE.MathUtils.smoothstep(s.flap,0,1))*air;
+    const glideLift = .055 * s.glide * air;
     const bank = s.bank * 0.12 * air;
     const F = LAND_FOLD;
-
-    // shoulder: around the forward axis (positive lifts left wing); on the ground swept back and lowered
-    turn(rig.lRoot, rootQ, Z, beat * amp + glideLift + bank + F.lift * land, Y, F.sweep * land);
-    turn(rig.rRoot, rootQ, Z, -(beat * amp + glideLift - bank + F.lift * land), Y, -F.sweep * land);
-    // fold and twist of the inner wing on the downstroke; folded back along the body when landed
-    const curl = lag * amp * 0.55;
-    const sweep = F.fold*elbow+.13*amp*Math.cos(wave-.55);
-    for (const b of rig.lW2) turn(b, rootQ, Z, curl + F.curl * elbow, Y, sweep);
-    for (const b of rig.rW2) turn(b, rootQ, Z, -curl - F.curl * elbow, Y, -sweep);
-    const trailing = Math.sin(wave-1.26)*amp*.4 + Math.sin(s.t*3.1)*air*.018;
-    turn(rig.lW3, rootQ, Z, trailing + F.tipCurl * tip, Y, F.tipFold * tip);
-    turn(rig.rW3, rootQ, Z, -trailing - F.tipCurl * tip, Y, -F.tipFold * tip);
+    if(skin?.morphTargetInfluences) skin.morphTargetInfluences[0]=tip;
+    wet.value=s.wet??0;
+    // The impulse travels from shoulder through elbow and wrist to three
+    // separate tip joints. The rear fingers cup the air on the downstroke.
+    const lift=beat*amp+glideLift+F.lift*land;
+    const curl=Math.sin(wave-.65)*amp*.58+F.curl*elbow;
+    const sweep=F.fold*elbow+.18*amp*Math.cos(wave-.64);
+    for (const w of wings) {
+      const a=w.sign;
+      const eddy=air*(.016*Math.sin(s.t*3.18+a*.82)+.009*Math.sin(s.t*6.8-a));
+      turn(w.root,rootQ,Z,a*lift+bank,Y,a*F.sweep*land);
+      for (const joint of w.elbows) turn(joint,rootQ,Z,a*curl,Y,a*sweep);
+      for(let j=0;j<w.wrists.length;j++) {
+        const lag=wave-1.03-j*.12;
+        const flex=amp*.29*Math.sin(lag)+eddy*.65;
+        const pitch=-Math.cos(lag-.18)*(.038*air+amp*.18)+s.climb*.042*air;
+        turn(w.wrists[j],rootQ,Z,a*(flex+F.tipCurl*tip),X,pitch+F.tipFold*tip);
+      }
+      for(let j=0;j<w.tips.length;j++) {
+        const lag=wave-1.36-j*.29;
+        const flex=amp*(.19+j*.027)*Math.sin(lag)+eddy*(.62+j*.26);
+        turn(w.tips[j],rootQ,Z,a*flex,Y,a*amp*.096*Math.cos(lag));
+      }
+      for(let j=0;j<w.fingers.length;j++) {
+        const lag=wave-1.58-j*.13;
+        turn(w.fingers[j],rootQ,X,-.23*amp*Math.cos(lag)+eddy,Z,a*.075*amp*Math.sin(lag));
+      }
+      turn(w.web,rootQ,X,-.081*air*Math.cos(wave-.75),Z,a*(.58*tip+.16*amp*beat));
+      turn(w.flank,rootQ,Z,a*(.25*amp*Math.sin(wave-1.18)-.69*land)+bank,X,air*(.05*s.climb+eddy));
+      const attentive=(s.look??0)*a;
+      const flick=.13*Math.pow(Math.max(0,Math.cos(s.t*1.45+a*.16)),16)*Math.sin(s.t*11.7);
+      turn(w.ear,rootQ,X,.05+.11*land+.08*attentive+flick-.16*s.mouthOpen,Y,a*(.085*land+.064*s.bank*a));
+      turn(w.earTip,rootQ,X,.056*Math.sin(s.t*2.15+a*.31)+flick*.74);
+      turn(w.sideFin,rootQ,Y,a*(.052+.087*s.mouthOpen+.029*Math.sin(s.t*1.93)));
+    }
 
     // On foot, the diagonally opposite paws advance together and the knees lift on the return.
     const tucked = 1 - (s.gear ?? land);
@@ -372,8 +400,11 @@ export async function loadDragon(onProgress: (p: number) => void): Promise<Drago
 
     // neck and head look into the turn (or about, on the ground), jaw opens for the blast
     turn(rig.neck, rootQ, Y, -s.bank * 0.18 + (s.look ?? 0) * land);
-    turn(rig.head, rootQ, X, -s.climb * .12 - s.mouthOpen * .15 + gait * .035 * Math.cos(stride * 2));
-    turn(rig.jaw, rootQ, X, s.mouthOpen * 0.55);
+    turn(rig.head, rootQ, X, -s.climb * .12 - s.mouthOpen * .15 + gait * .035 * Math.cos(stride * 2)+.019*Math.sin(s.t*1.78),Z, -.13*s.bank+.038*land*Math.sin(s.t*1.16));
+    for(const jaw of rig.jaws) turn(jaw,rootQ,X,-.112+.65*s.mouthOpen+.014*Math.sin(s.t*1.78));
+    const tick=(s.t+.09*Math.sin(s.t*1.7))%10.64;
+    const blink=1-THREE.MathUtils.smoothstep(Math.min(Math.abs(tick-3.21),Math.abs(tick-7.83)),.018,.134);
+    expression.value.set(blink,.16*s.bank-.089*(s.look??0),s.climb*.07,.27+.098*land-.116*s.mouthOpen);
   };
 
   const wingTips = (l: THREE.Vector3, r: THREE.Vector3) => {
