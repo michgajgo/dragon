@@ -285,8 +285,8 @@ const seatW = new THREE.Vector3();
 const seatQ = new THREE.Quaternion();
 
 // Flight physics is in m/s, including drag in water, impacts and take-off.
-const CRUISE = 225 / 3.6;
-const BOOST = 260 / 3.6;
+const CRUISE = 230 / 3.6;
+const BOOST = 270 / 3.6;
 const flight = {
   heading: 0,
   pitch: 0,
@@ -412,6 +412,8 @@ function setScreen(s: Screen) {
     fireWasHeld=false;flight.charge=0;sound.chargeEnd();
   }
   screen = s;
+  controls.titleView = s === 'title';
+  if (controls.titleView) controls.resetView();
   document.body.classList.toggle("on-title", s === "title");
   titleSpot.visible = s === 'title';
   fill.intensity = s === 'title' ? 1.21 : .52;
@@ -490,13 +492,18 @@ function pick(e:Pick<PointerEvent,'clientX'|'clientY'>) {
   });
   return pickRay.intersectObjects(meshes,false)[0]?.object.userData.choice ?? -1;
 }
-let pressed=-1;
-canvas.addEventListener('pointerdown',e=>{if(e.isPrimary && e.button===0) pressed=pick(e);});
+let pressed=-1, pressX=0, pressY=0;
+canvas.addEventListener('pointerdown',e=>{
+  pressX=e.clientX; pressY=e.clientY;
+  pressed=e.isPrimary && e.button===0 ? pick(e) : -1;
+});
 canvas.addEventListener('pointermove',e=>{
-  if(screen==='title' && e.pointerType==='mouse') canvas.style.cursor=pick(e)>=0?'pointer':'';
+  if (pressed>=0 && Math.hypot(e.clientX-pressX,e.clientY-pressY)>7) pressed=-1;
+  if(screen==='title' && e.pointerType==='mouse') canvas.style.cursor=e.buttons?'grabbing':pick(e)>=0?'pointer':'grab';
 });
 canvas.addEventListener('pointercancel',()=>{pressed=-1;});
 canvas.addEventListener('pointerup',e=>{
+  if (screen==='title') canvas.style.cursor='';
   if(!e.isPrimary || pressed<0) return;
   const index=pressed;
   pressed=-1;
@@ -795,10 +802,17 @@ function titleFrame(dt: number, dtReal: number) {
     camLocal.x += Math.sin(t * 0.23) * 0.035;
     camLocal.y += Math.sin(t * 0.31) * 0.02;
   }
+  // Rotate both ends of the composed shot around the seated pair.
+  camLocal.applyAxisAngle(UP, controls.orbitYaw);
+  lookLocal.applyAxisAngle(UP, controls.orbitYaw);
+  const lift = clamp(controls.orbitPitch, -.23, 1.1);
+  camLocal.y += lift * 3.2;
+  lookLocal.y -= lift * 3.8;
   camera.position.copy(w.localToWorld(camLocal));
+  camera.position.y = Math.max(camera.position.y,world.island.heightAt(camera.position.x,camera.position.z)+.42);
   camera.up.copy(UP);
   camera.lookAt(w.localToWorld(lookLocal));
-  camera.fov = Math.max(49,THREE.MathUtils.radToDeg(2*Math.atan(.22/camera.aspect)));
+  camera.fov = clamp(Math.max(49,THREE.MathUtils.radToDeg(2*Math.atan(.22/camera.aspect))) * controls.zoom, 29, 87);
   const wc = (window as unknown as { __walkCam?: number[] }).__walkCam;
   if (wc) {
     camera.position.copy(w.localToWorld(camLocal.set(wc[0], wc[1], wc[2])));

@@ -80,7 +80,7 @@ void main() {
 }
 `;
 
-export function createClouds(sunDir: THREE.Vector3, field: number, haze: string) {
+export function createClouds(sunDir: THREE.Vector3, field: number, haze: string, onReady: () => void) {
   const random = mulberry(663);
   const rand = (a:number,b:number) => a + (b-a)*random();
   const quad = new THREE.PlaneGeometry(1, 1);
@@ -141,7 +141,7 @@ export function createClouds(sunDir: THREE.Vector3, field: number, haze: string)
     depthWrite: false,
     uniforms: {
       uField: { value: field },
-      uMap: { value: new THREE.TextureLoader().load(asset('/textures/vapour.png')) },
+      uMap: { value: new THREE.TextureLoader().load(asset('/textures/vapour.png'),onReady) },
       uTime: { value: 0 },
       // evening light: sunlit sides peach and gold, shaded sides dusky violet
       uLit: { value: new THREE.Color(1.63, .83, .84) },
