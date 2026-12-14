@@ -40,6 +40,8 @@ export type FigurePose = {
   crouch: number;
   /** 0..1 seated in the saddle */
   sit: number;
+  /** 0..1 seated on the ground, with feet planted in front */
+  groundSit?: number;
   shore?: boolean;
   /** leaning into a turn, radians, positive to the right */
   lean: number;
@@ -318,6 +320,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     move += (clamp(s.speed / 1.2, 0, 1) - move) * ease(7);
     runK += (clamp(s.run, 0, 1) - runK) * ease(5);
     const sit = s.sit;
+    const groundSit = s.groundSit ?? 0;
     const stand = 1 - sit;
     // a stride is two steps; it lengthens as the run picks up so the feet keep pace with the ground
     const stride = strideLength(s.run) * SCALE;
@@ -336,7 +339,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     const shift = Math.sin(s.t * 0.45);
 
     // ---------- pelvis ----------
-    const hx = 0.06 * r + 0.3 * s.crouch * stand + sit * -0.08;
+    const hx = 0.06 * r + 0.3 * s.crouch * stand + sit * -0.08 - .22 * groundSit;
     const hyaw = -0.12 * g * (1 - 0.4 * r) * sp;
     const hroll = 0.035 * idle * shift + 0.03 * g * Math.cos(phase * 2) * (1 - r);
     set(hips, hx, hyaw, hroll);
@@ -355,6 +358,8 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       kn += Math.max(0, shift * L.s) * 0.08 * idle;
       th += -0.95 * s.crouch - 0.65 * s.air;
       kn += 1.8 * s.crouch + 1.25 * s.air;
+      th = lerp(th, -1.29, groundSit);
+      kn = lerp(kn, 2.51, groundSit);
       const toe = 0.38 * g * Math.max(0, -s1) * (1 - swing) - 0.15 * swing * g;
       // in the saddle: knees forward and apart round the dragon's neck, shins down its sides
       set(L.thigh, lerp(th, -1.25, sit), 0.12 * sit * L.s, lerp(0.02 * L.s, 0.42 * L.s, sit));
@@ -383,9 +388,9 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       const fwd = A.s > 0 ? -sp : sp; // > 0 while this arm swings forward
       const ax = -armA * fwd + 0.03 * idle * breathe - 0.25 * s.air;
       const az = (0.08 + 0.12 * r + 0.75 * s.air + 0.02 * breathe * idle) * A.s;
-      set(A.arm, lerp(ax, -1.13 - tuck * 0.3, sit), 0, lerp(az, 0.1 * A.s, sit));
+      set(A.arm, lerp(lerp(ax, -.55, groundSit), -1.13 - tuck * 0.3, sit), 0, lerp(az, 0.1 * A.s, sit));
       const fold = 0.12 + lerp(0.1, 1.35, r) * g + 0.28 * g * Math.max(0, fwd) * (1 - r) + 0.35 * s.air + 0.3 * s.crouch;
-      set(A.fore, -lerp(fold, 0.5, sit), 0, 0);
+      set(A.fore, -lerp(lerp(fold, .64, groundSit), 0.5, sit), 0, 0);
       set(A.hand, lerp(-0.08 - 0.1 * r, 0.1, sit), 0, 0);
       // in the saddle the forearms turn the palms down onto the crosswise grip, shared over elbow and wrist
       A.fore.quaternion.multiply(qT.setFromAxisAngle(Y, -0.75 * sit * A.s));
