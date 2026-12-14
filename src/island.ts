@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {buildVillage, villageHeight, VX, VZ} from './village';
-import {insideCut, registerGround} from './erosion';
+import {insideCut, registerGround, cliffMarks, MARKS} from './erosion';
 import {fallbackSteps} from './shaderFallback';
 import { asset } from "./asset";
 import { seaReflections, waterNormals } from './ocean';
@@ -153,8 +153,10 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
       tFoam: { value: waterNormals() },
     };
   }
-  const uniforms = { ...rockTex, ...groundTex, ...groundContact, uTime: time, uMoss: { value: moss }, uAppear: appear };
+  const marks=cliffMarks();
+  const uniforms = { ...rockTex, ...groundTex, ...groundContact, ...marks, uTime: time, uMoss: { value: moss }, uAppear: appear };
   const mat = new THREE.MeshStandardMaterial({ name: "terrain", roughness: 1, metalness: 0 });
+  mat.userData.marks=marks;
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
@@ -178,6 +180,7 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
         uniform sampler2D tGrass; uniform sampler2D tGrassN; uniform sampler2D tFoam;
         uniform float uTime; uniform float uMoss; uniform float uAppear;
         varying float vBurn; varying vec3 vTP; varying vec3 vTN;
+        uniform vec4 uCuts[${MARKS}]; uniform int uCutCount;
         uniform vec3 uFoot; uniform vec4 uBody;`,
       )
       .replace(
@@ -190,7 +193,7 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
         float rockAO = 1.;
         vec3 stone = texture2D(tAlb,(vTP.xz+vTP.y*.6)*.042).rgb;
         vec3 turf = texture2D(tGrass,vTP.xz*.046).rgb;
-        diffuseColor.rgb = mix(stone,turf*vec3(.6,.86,.38),grassAmt)*(1.-vBurn*.75);
+        diffuseColor.rgb = mix(stone,turf*vec3(.6,.86,.38),grassAmt)*(1.-vBurn*.48*smoothstep(.26,.7,vTN.y));
         #else
         vec3 tN = normalize(vTN);
         vec3 bw = pow(abs(tN), vec3(4.0));
@@ -262,10 +265,21 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
         grassCol = mix(grassCol, g * vec3(.42, .536, .31), .22);
         grassCol *= mix(1., .65 + glum*.45, closeK);
         float grassAmt = smoothstep(0.6 - uMoss * 0.22, 0.8 - uMoss * 0.18, tN.y + (glum - 0.45) * 0.3) * smoothstep(4.0, 10.0, vTP.y);
-        float scorch=smoothstep(.02,.78,vBurn*(.7+grain*.5));
+        float floorMix=smoothstep(.26,.7,tN.y);
+        float scorch=smoothstep(.02,.88,vBurn*(.66+grain*.42))*floorMix;
+        vec3 cutSlope=vec3(0.);
+        if(floorMix < 1.) {
+          for(int i=0; i<${MARKS}; ++i) {
+            if(i>=uCutCount) break;
+            vec3 rel=(vTP-uCuts[i].xyz)*uCuts[i].w;
+            float falloff=1.-smoothstep(.2,1.,length(rel)+clamp((mlum-.18)*.5,-.09,.09));
+            scorch=max(scorch,falloff*(1.-floorMix)*.73);
+            cutSlope-=(rel-tN*dot(rel,tN))*falloff*(1.-floorMix)*.95;
+          }
+        }
         grassAmt*=1.0-scorch;
         vec3 col = mix(rock, grassCol, grassAmt);
-        col=mix(col,rock*vec3(.27,.21,.19)*(.68+grain*.47),scorch);
+        col=mix(col,rock*vec3(.48,.41,.38)*(.68+grain*.47),scorch);
         #ifdef USE_FOG
         if (viewDist < 46.) {
           vec2 ground = cameraPosition.xz + (vec4(vFogView,0.)*viewMatrix).xz;
@@ -329,7 +343,7 @@ export function terrainMaterial(rockTex: RockTextures, sink: string, time: { val
           gn.xy+= (texture2D(tGrassN,gUv.yx*3.4+vec2(.12,.41)).yx*2.0-1.0)*.38*closeK;
           gn.xy*=mix(.94,.14,farK);
           vec3 wnG = normalize(vec3(gn.x + tN.x, tN.y, -gn.y + tN.z));
-          vec3 wn = normalize(mix(wnR, wnG, grassAmt));
+          vec3 wn = normalize(mix(wnR, wnG, grassAmt)+cutSlope);
           normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
           #endif
         }`,
@@ -401,10 +415,11 @@ function fallMaterial(sink: string, time: { value: number }, fog: THREE.FogExp2,
         v=sqrt(v+.006)-.077;
         float n1 = texture2D(uNoise, vec2(vUv.x * 1.6, v * 2.2 - uTime * 0.55)).r;
         float n2 = texture2D(uNoise, vec2(vUv.x * 4.0 + 0.3, v * 0.9 - uTime * 0.9)).g;
-        float streak = smoothstep(0.32, 0.85, n1 * 0.6 + n2 * 0.6);
+        float ribbons = texture2D(uNoise,vec2(vUv.x*9.2,v*.48-uTime*.32)).r;
+        float streak = smoothstep(0.32, 0.85, n1 * 0.5 + n2 * 0.48 + ribbons*.23);
         float veil=texture2D(uNoise,vec2(vUv.x*2.6,v*.18-uTime*.095)).g;
         float a = smoothstep(.08,.86,edge+veil*.35-.15) * (0.33 + streak * 0.55) * smoothstep(0.0, 0.026, v);
-        a *= 1.0 - smoothstep(0.85, 1.0, v) * 0.5;
+        a *= 1.0 - smoothstep(0.85, 1.0, v) * mix(.35,.62,ribbons);
         // white water catching the evening light
         vec3 c = mix(vec3(0.27,0.54,0.64), vec3(1.68,1.56,1.38), streak*.8+veil*.25);
         gl_FragColor = vec4(mix(c, hazeColor(vView), clamp(vFog, 0.0, 1.0)), a);
@@ -582,7 +597,7 @@ export function createIsland(
   tgeo.setIndex(tidx);
   tgeo.computeVertexNormals();
   const terrain = new THREE.Mesh(tgeo, terrainMaterial(opts.rockTex, opts.sink, time, 0.15));
-  registerGround(group,{nx:vx,nz:vz,x0:-EXT_X,z0:-EXT_Z,cell:dx,heights},terrain);
+  registerGround(group,{nx:vx,nz:vz,x0:-EXT_X,z0:-EXT_Z,cell:dx,heights},terrain.material.userData.marks,terrain);
   const tiles = ranges.map(({start,count,box}) => {
     const g = new THREE.BufferGeometry();
     for (const [name,attr] of Object.entries(tgeo.attributes)) g.setAttribute(name,attr);

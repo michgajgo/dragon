@@ -118,7 +118,7 @@ export function createArchipelago(
     fine.receiveShadow = coarse.receiveShadow = true;
     fine.visible = false;
     group.add(fine, coarse);
-    registerGround(group,b,fine,coarse);
+    registerGround(group,b,mat.userData.marks,fine,coarse);
 
     const rockMat = opts.rockMat(appear);
     const stacks: Stack[] = [];

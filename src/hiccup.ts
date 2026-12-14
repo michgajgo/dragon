@@ -52,15 +52,19 @@ export type FigurePose = {
   bob?: number;
   /** riding: 0..1 low over the neck */
   tuck?: number;
+  /** How far the rear passenger leans into the pilot, releasing on dismount. */
+  embrace?: number;
   /** debug: hold the stride at this phase and skip the easing */
   phase?: number;
 };
 
 export type Figure = {
   root: THREE.Group;
+  waist: THREE.Object3D;
   update(dt: number, p: FigurePose): void;
   /** after update: pull the fists onto two points in world space (left first), by `weight` 0..1 */
   reach(points: readonly [THREE.Vector3, THREE.Vector3], weight: number): void;
+  embrace(waist:THREE.Object3D, weight:number): void;
   /**
    * After update: put the ankles on two points in world space (left first), by `weight` 0..1, the soles
    * level to `sole`; with `knees`, the thighs point at those first (a leg passing round something).
@@ -127,8 +131,8 @@ function skinWeights(geo: THREE.BufferGeometry, astrid?: Set<number>) {
       // Astrid's arms are already down. Keep the pauldrons on the shoulders, not the wrists.
       const a = smooth(1.47, 1.35, y);
       const e = smooth(1.2, 1.08, y);
-      const h = smooth(0.94, 0.85, y);
-      const f = smooth(0.76, 0.69, y);
+      const h = smooth(0.955, 0.89, y);
+      const f = smooth(0.826, 0.775, y);
       add(B.chest, 1-a); add(B.arm[k], a*(1-e)); add(B.fore[k], a*e*(1-h));
       add(B.hand[k], a*e*h*(1-f)); add(B.f1[k], a*e*h*f);
     } else if (!astrid && y > 1.25 && y < 1.56 && ax > 0.158) {
@@ -165,7 +169,7 @@ function skinWeights(geo: THREE.BufferGeometry, astrid?: Set<number>) {
         // below the crotch the legs are apart (the right boot reaches x = 0.010, the left leg starts at
         // 0.016): a clean cut there; above it the seat of the trousers shares out over a widening seam
         const seam = 0.03 * smooth(0.78, 0.9, y);
-        const left = astrid ? smooth(-0.057, 0.057, x) : seam > 0 ? smooth(0.013 - seam, 0.013 + seam, x) : x > 0.013 ? 1 : 0;
+        const left = astrid ? smooth(-.013-seam, .013+seam, x) : seam > 0 ? smooth(0.013 - seam, 0.013 + seam, x) : x > 0.013 ? 1 : 0;
         const sh = smooth(0.55, 0.45, y);
         const ft = smooth(0.13, 0.07, y);
         for (const [s, share] of [[0, left], [1, 1 - left]] as const) {
@@ -187,8 +191,10 @@ function skinWeights(geo: THREE.BufferGeometry, astrid?: Set<number>) {
   geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(wts, 4));
 }
 
-// Find the two bracers, arms and hands by connected shell, across the OBJ's split UV seams.
-function armVertices(g: THREE.BufferGeometry) {
+// The supplied figure stands with one boot forward and her arms at different
+// angles. Re-centre the hanging limbs over the rig before weighting. Follow
+// whole shells across UV seams so a skirt stud never travels with the wrist.
+function fitAstrid(g: THREE.BufferGeometry) {
   const p = g.attributes.position, ix = g.index!;
   const links = new Map<string, number>();
   const parent = Array.from({length:p.count}, (_,i)=>i);
@@ -203,8 +209,26 @@ function armVertices(g: THREE.BufferGeometry) {
     parent[find(ix.getX(i+1))] = a; parent[find(ix.getX(i+2))] = a;
   }
   const shells = new Set([489,511,404,658,1607,707].map(find));
+  const boots = [find(2892),find(2737)];
+  const legs = find(1552);
   const result = new Set<number>();
-  for (let i=0;i<p.count;i++) if (shells.has(find(i)) || (p.getY(i)<0.81 && p.getY(i)>0.61 && Math.abs(p.getX(i))>0.235)) result.add(i);
+  for (let i=0;i<p.count;i++) {
+    const id=find(i), x=p.getX(i), y=p.getY(i), z=p.getZ(i);
+    if (shells.has(id)) {
+      result.add(i);
+      const s=x>0?1:-1;
+      const hand=smooth(1.14,.81,y), arm=smooth(1.49,1.28,y);
+      const dx=lerp(.048,s>0?.022:-.004,hand);
+      const dz=s>0?lerp(.029,.059,hand):lerp(-.021,-.093,hand);
+      p.setXYZ(i,x+dx*s*arm,y+.109*smooth(1.36,.81,y),z+dz*arm);
+    } else if(id===legs || boots.includes(id)) {
+      const left=id===legs?x>.018:id===boots[0];
+      const k=smooth(.79,.365,y), toe=smooth(.38,.075,y);
+      const shiftX=left?.063+.033*toe:.008;
+      const shiftZ=left?.065:-.053;
+      p.setXYZ(i,x-shiftX*k,y,z-shiftZ*k);
+    }
+  }
   return result;
 }
 
@@ -231,7 +255,7 @@ function loadFigure(who:Rider) {
       const astrid = who==='astrid';
       const eyes = astrid && geo.attributes.position.count<200;
       if (astrid) geo.translate(.062,0,.012).scale(1.1,1.116,1.08);
-      skinWeights(geo, astrid ? eyes ? new Set<number>() : armVertices(geo) : undefined);
+      skinWeights(geo, astrid ? eyes ? new Set<number>() : fitAstrid(geo) : undefined);
       parts.push({geo:refineSkin(geo, astrid ? 1 : .73), mat:eyes ? o.material : mat});
     });
     if (!parts.length) throw new Error('rider mesh missing');
@@ -374,12 +398,13 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     // ---------- trunk: leans into the run, counter-turns against the hips, breathes ----------
     const tuck = s.tuck ?? 0;
     const bob = s.bob ?? 0;
-    const lean = 0.035 * g + 0.22 * r + 0.18 * s.crouch * stand + sit * (0.45 + tuck * 0.3 + bob * 0.04);
-    set(spine, lean + breathe * 0.006, 0.07 * g * sp, -s.lean * 0.5);
-    set(chest, 0.012 * breathe + 0.05 * r + sit * 0.08, 0.12 * g * sp, -s.lean * 0.3);
+    const hug = s.embrace ?? 0;
+    const lean = 0.035 * g + 0.22 * r + 0.18 * s.crouch * stand + sit * (0.45 + tuck * 0.3 + bob * 0.04 + hug * .105);
+    set(spine, lean + breathe * 0.006, 0.07 * g * sp, -s.lean * 0.5 + hug*.087);
+    set(chest, 0.012 * breathe + 0.05 * r + sit * 0.08, 0.12 * g * sp, -s.lean * 0.3 + hug*.075);
     const level = -(hx + lean + 0.05 * r + sit * 0.08) * 0.8;
-    set(neck, level * 0.45, 0, s.lean * 0.3);
-    set(head, level * 0.55 + 0.02 * idle * Math.sin(s.t * 0.37), -(hyaw + 0.19 * g * sp) + s.look, s.lean * 0.3);
+    set(neck, level * 0.45, 0, s.lean * 0.3 + hug*.115);
+    set(head, level * 0.55 + 0.02 * idle * Math.sin(s.t * 0.37), -(hyaw + 0.19 * g * sp) + s.look, s.lean * 0.3 + hug*.115);
 
     // ---------- arms: swing against the legs, fold for the run, fly out in a jump, reach for the grips ----------
     const armA = lerp(0.32, 0.75, r) * g;
@@ -392,10 +417,10 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       set(A.fore, -lerp(fold, 0.5, sit), 0, 0);
       set(A.hand, lerp(-0.08 - 0.1 * r, 0.1, sit), 0, 0);
       // in the saddle the forearms turn the palms down onto the crosswise grip, shared over elbow and wrist
-      A.fore.quaternion.multiply(qT.setFromAxisAngle(Y, -0.75 * sit * A.s));
-      A.hand.quaternion.multiply(qT.setFromAxisAngle(Y, -0.8 * sit * A.s));
+      A.fore.quaternion.multiply(qT.setFromAxisAngle(Y, (-0.75+.54*hug) * sit * A.s));
+      A.hand.quaternion.multiply(qT.setFromAxisAngle(Y, (-0.8+.64*hug) * sit * A.s));
       // fingers loosely curled on foot, spread in a jump, closed round the grip in the saddle
-      const curl = lerp(lerp(0.4, 0.15, s.air) + 0.25 * r, 1.35, sit);
+      const curl = lerp(lerp(0.4, 0.15, s.air) + 0.25 * r, 1.35-.95*hug, sit);
       set(A.f1, 0, 0, -curl * A.s);
       set(A.f2, 0, 0, -curl * 0.95 * A.s);
     }
@@ -479,6 +504,21 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       for (const [k, A] of arms.entries()) solve(A.arm, A.fore, A.hand, A.fist, points[k], 0.8 * A.s, -0.3, -0.5, weight);
     }
   };
+  // The palms, not the knuckles, lie across the belt. Anchor the wrists on
+  // either side, bend the elbows outwards and lay one hand above the other.
+  const wrist = new THREE.Vector3(), belt = new THREE.Quaternion();
+  const embrace = (waist:THREE.Object3D, weight:number) => {
+    if (weight <= .001) return;
+    waist.getWorldQuaternion(belt);
+    root.getWorldQuaternion(rootQ);
+    for (const A of arms) {
+      wrist.set(.122*A.s, .09 + .031*A.s, .112).applyMatrix4(waist.matrixWorld);
+      solve(A.arm,A.fore,A.hand,A.hand,wrist,A.s,-.32,.18,weight);
+      A.fore.getWorldQuaternion(qP);
+      qL.setFromEuler(e.set(-1.49,-.25*A.s,-1.49*A.s));
+      A.hand.quaternion.slerp(qP.invert().multiply(belt).multiply(qL),weight);
+    }
+  };
   /** `upper` aimed at `knee`, then `lower` at `point` from wherever that left the middle joint */
   const aim = (upper: THREE.Object3D, lower: THREE.Object3D, knee: THREE.Vector3, point: THREE.Vector3, weight: number) => {
     upper.getWorldPosition(S);
@@ -529,8 +569,10 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
   update(0, { t: 0, speed: 0, run: 0, air: 0, crouch: 0, sit: 0, lean: 0, look: 0, wind: 3, phase: 0 });
   return {
     root,
+    waist: spine,
     update,
     reach,
+    embrace,
     plant,
     eye: 1.66 * SCALE,
     seat,

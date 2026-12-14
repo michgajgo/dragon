@@ -121,7 +121,7 @@ class Particles {
         varying float vFog;
         void main() {
           vec4 t = texture2D(uPuff, vUv);
-          float a = t.a * vCol.a;
+          float a = t.a * vCol.a * (1.-smoothstep(.39,.50,length(vUv-.5)));
           if (a < 0.004) discard;
           vec3 col = vCol.rgb * (0.75 + 0.35 * t.r);
           gl_FragColor = vec4(mix(col, uFogColor, clamp(vFog, 0.0, 1.0)), a);

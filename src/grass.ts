@@ -74,7 +74,8 @@ function leafMaterial(sun: THREE.Vector3, far: boolean) {
         float gust = .5 + .5*sin(uTime*1.1 - dot(root.xz,vec2(.41,.27)));
         float ripple = sin(uTime*3.2 - root.z*1.53 + root.x*.73 + gust);
         float flutter = sin(uTime*6.7 + variant*14. + position.x*4.);
-        float sway = (.13 + .26*gust + .09*ripple + .045*flutter)*v*v*h*scale;
+        float swell = sin(uTime*.64-dot(root.xz,vec2(.098,.074)));
+        float sway = (.13 + .19*gust + .075*swell + .09*ripple + .045*flutter)*v*v*h*scale;
         p.xz += sway*vec2(.74,.67);
         p.y -= sway*(.12+.19*gust);
         vec2 foot = p.xz - uFoot.xz;

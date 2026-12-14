@@ -37,7 +37,10 @@ export function refineSkin(source: THREE.BufferGeometry, roundness: number) {
   const edge = new Map<number, number>();
   const delta = new THREE.Vector3(), m = new THREE.Vector3(), norm = new THREE.Vector3();
   const bend = new THREE.Vector3();
-  const blend = new Float32Array(32);
+  // The figure armatures are small; the supplied dragon has over 120 joints.
+  let high = 0;
+  for (const id of bones) high = Math.max(high, id);
+  const blend = new Float32Array(high+1);
   const active: number[] = [];
   function midpoint(a: number, b: number) {
     const key = Math.min(a,b) * n + Math.max(a,b);

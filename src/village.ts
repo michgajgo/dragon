@@ -41,6 +41,7 @@ export function buildVillage(parent:T.Group, height:(x:number,z:number)=>number)
     for(let j=0;j<12;j++) part(0,6+j*.55,0,15.9,.58,11.4-j*.92,wall);
     for(const side of [-1,1]) {
       part(0,8.6,side*3.42,19.4,.85,10.65,roof,side*.82);
+      for(let j=-4;j<=4;j++) part(j*2.02,8.94,side*3.68,.13,.15,10.4,roof,side*.82);
       part(0,4.95,side*7,19.8,.58,.55,beam);
       for(const u of [-9.4,9.4]) part(u,9.25,side*2.93,.55,.58,12.8,trim,side*.82);
       for(const u of [-7.8,-3,3,7.8]) part(u,3.15,side*5.8,.48,5.4,.52,beam);
@@ -87,6 +88,10 @@ export function buildVillage(parent:T.Group, height:(x:number,z:number)=>number)
   for(let x=-228;x<=-150;x+=1.5) piece(x,3.12,0,1.43,.42,13,x%3===0?0x805136:0xa07049);
   for(const s of [-1,1]) {
     for(let x=-228;x<-151;x+=9) piece(x,1,s*6,.55,7,.55,beam,0,pole);
+    for(let x=-225;x<-152;x+=18) {
+      piece(x,4.4,s*6,.37,2.9,.37,beam);
+      piece(x,5.86,s*6,.52,.45,.52,fire,0,light);
+    }
     // Curved clinker hulls with raised stems, benches and striped square sails.
     for(const [x,d] of [[-211,15],[-205,44]]) {
       for(let j=-10;j<=10;j++) {
