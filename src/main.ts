@@ -277,6 +277,9 @@ const companion = new Companion(world.island, stand);
 const dragonBlock: Obstacle = { pos: stand.pos, heading: 0, halfWidth: 1.3, halfLength: 3.5 };
 let nearSaddle = false;
 let jumpQueued = false;
+let groundSeated = false;
+let groundSitBlend = 0;
+const seatedMove = { x: 0, y: 0 };
 let jumpWasHeld = false;
 let boostWasHeld = false;
 let landSpotOk = false;
@@ -384,6 +387,7 @@ function refreshHud() {
 
 const ctxBtn = $<HTMLButtonElement>("ctx");
 const ctx2Btn = $<HTMLButtonElement>("ctx2");
+const sitBtn = $<HTMLButtonElement>("sit");
 const boostBtn = $("boost");
 /** what you can do right here: land, climb off or back on; and on a keyboard, take off */
 function refreshCtx() {
@@ -391,13 +395,23 @@ function refreshCtx() {
   let label = "";
   if (mode === "fly" && landSpotOk) label = "착륙";
   else if (mode === "landed") label = "내리기";
-  else if (mode === "walk" && nearSaddle) label = "타기";
+  else if (mode === "walk" && nearSaddle && !groundSeated) label = "타기";
   ctxBtn.hidden = !playing || !label;
   if (label) ctxBtn.querySelector("span")!.textContent = label;
   ctx2Btn.hidden = !playing || mode !== "landed";
+  sitBtn.hidden = !playing || mode !== 'walk';
+  sitBtn.querySelector('span')!.textContent = groundSeated ? '일어서기' : '앉기';
 }
+function toggleGroundSeat() {
+  if (screen !== 'play' || mode !== 'walk' || !settingsEl.hidden || !walker.grounded) return;
+  groundSeated = !groundSeated;
+  jumpQueued = false;
+  document.body.classList.toggle('seated', groundSeated);
+  refreshCtx();
+}
+sitBtn.addEventListener('click', toggleGroundSeat);
 function ctxAction() {
-  if (screen !== "play") return;
+  if (screen !== "play" || groundSeated) return;
   if (mode === "fly") {
     if (!startLanding()) toast("가까이에 내려앉을 땅이 없어요");
   } else if (mode === "landed") startDismount();
@@ -604,6 +618,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (screen === "play" && (e.code === "Escape" || e.code === "KeyP")) setScreen("pause");
   if (screen === "play" && !e.repeat && (e.code === "KeyE" || (e.code === "KeyL" && mode === "fly"))) ctxAction();
+  if (!e.repeat && e.code === 'KeyX') toggleGroundSeat();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && screen === "play") setScreen("pause");
@@ -893,7 +908,13 @@ function findLandingSpot(out: THREE.Vector3) {
 function setMode(m: Mode) {
   mode = m;
   modeT = 0;
-  if (m !== 'walk') companion.reset();
+  if (m !== 'walk') {
+    companion.reset();
+    groundSeated = false;
+    groundSitBlend = 0;
+    heroPose.groundSit = 0;
+    document.body.classList.remove('seated');
+  }
   syncModeUi();
 }
 function syncModeUi() {
@@ -1070,6 +1091,7 @@ function startDismount() {
 }
 
 function startMount() {
+  if (groundSeated) return false;
   if (mode !== "walk" || !dragon) return false;
   if (!nearSaddle || !walker.grounded) return false;
   hop.p0.copy(hero.root.position);
@@ -1126,7 +1148,7 @@ function walkStep(dt: number) {
   const running = controls.boost || controls.keyRun();
   const before = walker.heading;
   dragonBlock.heading = stand.heading;
-  const res = walker.step(dt, controls.move, walkCam.yaw + controls.orbitYaw, running, jumpQueued, dragon ? dragonBlock : null);
+  const res = walker.step(dt, groundSeated ? seatedMove : controls.move, walkCam.yaw + controls.orbitYaw, running && !groundSeated, jumpQueued && !groundSeated, dragon ? dragonBlock : null);
   jumpQueued = false;
   hero.root.position.copy(walker.pos);
   hero.root.quaternion.setFromAxisAngle(UP, walker.heading);
@@ -1138,6 +1160,8 @@ function walkStep(dt: number) {
   heroPose.air = walker.air;
   heroPose.crouch = walker.crouch;
   heroPose.sit = 0;
+  groundSitBlend = THREE.MathUtils.lerp(groundSitBlend, groundSeated ? 1 : 0, 1 - Math.exp(-dt * 8));
+  heroPose.groundSit = groundSitBlend;
   heroPose.lean += (clamp(-turnRate * sp * 0.035, -0.3, 0.3) - heroPose.lean) * (1 - Math.exp(-dt * 6));
   heroPose.look = 0;
   heroPose.bob = 0;
@@ -1211,7 +1235,7 @@ function walkCamera(dt: number, dtReal: number) {
   const oy = Math.sin(elev);
   const oz = Math.cos(az) * Math.cos(elev);
   head.copy(hero.root.position);
-  head.y += 1.25;
+  head.y += 1.25 - .58 * groundSitBlend;
   let d = want;
   for (let k = 1; k <= 6; k++) {
     const f = (k / 6) * want;
@@ -1298,7 +1322,7 @@ function step() {
     // flight model: positive bank = right wing down; heading decreases toward screen-right (-X)
     flight.bank += (rollIn * 0.85 - flight.bank) * (1 - Math.exp(-dt * 3));
     flight.heading += -flight.bank * dt * 1.22 * clamp(flight.speed / CRUISE, .52, 1.2);
-    const pitchTarget = pitchIn*.69;
+    const pitchTarget = pitchIn * THREE.MathUtils.degToRad(80);
     const pitchResponse = pitchTarget*flight.pitch<0 ? 6.8 : Math.abs(pitchIn)<.09 ? 6.1 : 4.95;
     flight.pitch += (pitchTarget-flight.pitch)*(1-Math.exp(-dt*pitchResponse));
     const targetSpeed = boosting ? BOOST : CRUISE;
@@ -1420,7 +1444,7 @@ function step() {
   const standing = mode === "landed" || onFoot || mode === "takeoff";
   const crouch = mode === "takeoff" ? smooth(0, TAKEOFF_CROUCH, modeT) : 0;
   player.rotation.set(0, flight.heading, 0);
-  body.rotation.set(-flight.pitch * 0.9 - flight.recoil * 0.25, 0, flight.bank, "YXZ");
+  body.rotation.set(-flight.pitch * (flying ? 1 : .9) - flight.recoil * 0.25, 0, flight.bank, "YXZ");
   body.position.set(0, standing ? Math.sin(t * 1.3) * 0.025 - crouch * 0.4 : Math.sin(t * 2.3) * 0.15 * (1 - fold.legs), -flight.recoil);
   if (mode === 'walk') {
     body.position.y += .06 * companion.gait * Math.sin(companion.phase * 2);

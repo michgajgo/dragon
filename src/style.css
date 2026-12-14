@@ -111,7 +111,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(5, 9, 13, 0.5);
+  background: rgba(5, 9, 13, 0.24);
 }
 .card {
   overscroll-behavior:contain;
@@ -122,7 +122,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   padding: 26px 26px 22px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: rgba(14, 22, 30, 0.88);
+  background: rgba(9, 17, 25, 0.52);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
@@ -205,7 +205,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   padding: 5px 12px 6px;
   border-radius: 12px;
   /* readable against a bright sky as well as the dark sea */
-  background: rgba(12, 18, 27, 0.63);
+  background: rgba(9, 15, 23, 0.53);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   font-size: 12px;
@@ -321,8 +321,9 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   touch-action: none;
   transition: transform 0.1s ease;
 }
-.boost { width: 70px; height: 70px; margin-bottom: 40px; background: rgba(60, 41, 20, 0.72); border-color: rgba(255, 222, 163, .6); }
-.fire { width: 92px; height: 92px; background: rgba(44, 30, 97, 0.72); border-color: rgba(196, 179, 255, .62); overflow: hidden; }
+.boost { width: 70px; height: 70px; margin-bottom: 40px; background: rgba(48, 33, 18, 0.50); border-color: rgba(255, 222, 163, .6); }
+.fire { width: 92px; height: 92px; background: rgba(35, 24, 74, 0.50); border-color: rgba(196, 179, 255, .62); overflow: hidden; }
+body.seated .actions { visibility: hidden; }
 .fire .charge {
   position: absolute;
   inset: 0;
@@ -353,7 +354,7 @@ body:not(.touch) .actions, body:not(.touch) .stick { display: none !important; }
   padding: 0 22px;
   border-radius: 999px;
   border: 1px solid rgba(255, 228, 186, 0.5);
-  background: rgba(16, 24, 32, 0.67);
+  background: rgba(9, 17, 25, 0.52);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   color: var(--ink);
@@ -399,7 +400,9 @@ body.touch .ctx kbd, body.touch #ctx2 { display: none; }
   margin: 0;
   padding: 9px 16px;
   border-radius: 999px;
-  background: rgba(12, 24, 34, 0.75);
+  background: rgba(9, 17, 25, 0.53);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   font-size: 14px;
   line-height: 1.7;
   opacity: 0;
@@ -407,6 +410,7 @@ body.touch .ctx kbd, body.touch #ctx2 { display: none; }
   white-space: normal;
 }
 .toast.show { opacity: 1; }
+.readout, .ctx, .action, .toast, .card { text-shadow: 0 1px 4px rgb(0 0 0 / 90%); }
 
 .byline { border-top:1px solid var(--line); padding-top:16px; color:var(--sun); font-size:15px; font-weight:600; margin:18px 0 0; }
 .credits a { color:inherit; text-underline-offset:3px; }
