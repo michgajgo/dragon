@@ -37,6 +37,26 @@ export class Companion {
     return !island.solid(probe.set(x + 2.5 * dx, front + 1.55, z + 2.5 * dz));
   }
 
+  ride(dt:number, move:{x:number;y:number}, paw:()=>void) {
+    const {stand, island}=this, p=stand.pos;
+    const h=stand.heading-move.x*dt*2.2;
+    const dx=Math.sin(h), dz=Math.cos(h);
+    this.speed+=((move.y>0?10:4)*move.y-this.speed)*(1-Math.exp(-dt*8));
+    const d=this.speed*dt, x=p.x+dx*d, z=p.z+dz*d;
+    const front=island.heightAt(x+dx*2.3,z+dz*2.3), rear=island.heightAt(x-dx*2.3,z-dz*2.3);
+    const floor=island.heightAt(x,z);
+    if(this.clear(x,z,h,Math.abs(d)) && Math.abs(rear-floor)<2.1 && front>.5 && rear>.5) {
+      stand.heading=h;
+      stand.pitch=Math.atan2(front-rear,4.6);
+      p.set(x,Math.max(floor-.12,(front+rear)*.5)+stand.height,z);
+    } else { this.speed=0; stand.heading=h; }
+    this.gait+=(smoothstep(Math.abs(this.speed),0,5)-this.gait)*(1-Math.exp(-dt*10));
+    const prev=Math.floor(this.phase/Math.PI);
+    this.phase+=this.speed*dt*Math.PI*2/(3.15+this.gait*2.2);
+    if(this.gait>.1 && prev!==Math.floor(this.phase/Math.PI)) paw();
+    return Math.abs(this.speed);
+  }
+
   /** Returns true on a paw contact. Only advances in the walking state, never while boarding. */
   step(dt: number, rider: Walker) {
     if (dt <= 0) return false;

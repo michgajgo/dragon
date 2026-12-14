@@ -375,7 +375,7 @@ export class Blasts {
     this.stopCharging();
     const core = new THREE.Mesh(this.coreGeo, this.coreMat);
     core.position.copy(origin);
-    core.scale.setScalar(0.8 + power * 0.7);
+    core.scale.setScalar(1 + power * 1.05);
     this.scene.add(core);
     const vel = dir.clone().normalize().multiplyScalar(150 + power * 60).add(carrier);
     const shot: Shot = { core, vel, life: 3, light: -1, power, last: origin.clone() };
@@ -392,7 +392,7 @@ export class Blasts {
   }
 
   private blast(at: THREE.Vector3, onWater: boolean, power: number, light: number) {
-    const P = 0.6 + power;
+    const P = 0.7 + power * 1.45;
     // white flash, then the shock ring
     this.glow.spawn(at, v3.set(0, 0, 0), 0.16, 6 * P, 20 * P, [8, 7.6, 9, 1], [3, 2, 5, 0]);
     this.glow.spawn(at, v3.set(0, 0, 0), 0.32, 3, 26 * P, [1.6, 1.5, 1.9, 0.38], [0.6, 0.5, 0.9, 0], 0, 0, 1);
@@ -491,7 +491,7 @@ export class Blasts {
       // stretch the core along its flight so it reads as a streak
       this.q.setFromUnitVectors(v3.set(0, 0, 1), v3b.copy(s.vel).normalize());
       s.core.quaternion.copy(this.q);
-      const base = 0.8 + s.power * 0.7;
+      const base = 1 + s.power * 1.05;
       s.core.scale.set(base, base, base * (1.8 + Math.random() * 0.4));
       if (s.light >= 0) {
         this.lights[s.light].position.copy(p);
@@ -543,7 +543,7 @@ export class Blasts {
       }
       if (hit || s.life <= 0) {
         if (hit) {
-          if(!onWater)this.onBreak(p,s.power,struck);
+          if(!onWater)this.onBreak(p,s.power*1.65,struck);
           this.blast(p, onWater, s.power, s.light);
           const dist = p.distanceTo(this.listener);
           this.onShake(Math.min(1, (0.25 + s.power * 0.6) * Math.min(1, 90 / Math.max(dist, 1))));

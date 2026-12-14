@@ -123,6 +123,7 @@ function resize(ratio: number) {
 function draw(dt: number) {
   if (NO_RENDER && drawNext <= 0) return;
   drawNext--;
+  world.ocean.reflect(renderer,scene,camera);
   composer.render(dt);
   rendered++;
   if (rendered === 1) requestAnimationFrame(() => $("opening").remove());
@@ -334,6 +335,7 @@ dragonLoad
     d.animate({ t: 0, phase: 0, flap: 0, glide: 1, bank: 0, mouthOpen: 0, climb: 0, land: 1, gear: 1 });
     stand.height = -d.feet() + 0.12;
     body.add(d.root);
+    d.root.traverse(o=>o.layers.enable(2));
     dragon = d;
     try {
       await renderer.compileAsync(d.root, camera, scene);
@@ -921,7 +923,7 @@ function setMode(m: Mode) {
   syncModeUi();
 }
 function syncModeUi() {
-  controls.walking = mode === "walk";
+  controls.walking = mode === "walk" || mode === "landed";
   document.body.dataset.mode = mode;
   if (mode === "fly" || mode === "landed" || mode === "walk") boostBtn.textContent = mode === "walk" ? "달리기" : mode === "landed" ? "이륙" : "가속";
   if (mode === "fly" || mode === "landed" || mode === "walk") fireLabel.textContent = mode === "walk" ? "점프" : "발사";
@@ -1015,12 +1017,13 @@ function landingStep(dt: number) {
 
 /** standing: breathing, the wings folding away */
 function standStep(dt: number) {
+  const riding = mode==='landed';
+  flight.speed = riding ? companion.ride(dt,controls.move,()=>sound.paw(stand.pos,companion.gait)) : 0;
   if (mode === 'walk' && companion.step(dt, walker)) sound.paw(stand.pos, companion.gait);
   player.position.lerp(stand.pos, 1 - Math.exp(-dt * (mode === 'walk' ? 22 : 8)));
   flight.heading += wrapPi(stand.heading - flight.heading) * (1 - Math.exp(-dt * 10));
   flight.pitch += (stand.pitch - flight.pitch) * (1 - Math.exp(-dt * 8));
   flight.bank *= Math.exp(-dt * 5);
-  flight.speed = 0;
   flight.flap += (0.05 - flight.flap) * (1 - Math.exp(-dt * 2));
   fold.legs = 1;
   fold.wings = Math.min(1, fold.wings + dt / 1.24);
@@ -1215,7 +1218,7 @@ function standCamera(dt: number, dtReal: number) {
   cam.heading += wrapPi(stand.heading - cam.heading) * (1 - Math.exp(-dt * 2));
   cam.dist += (13 * controls.zoom - cam.dist) * (1 - Math.exp(-dtReal * 2.5));
   const elev = clamp(0.3 + controls.orbitPitch, -0.25, 1.45);
-  const az = cam.heading + Math.PI + 0.55 + controls.orbitYaw;
+  const az = cam.heading + Math.PI + controls.orbitYaw;
   camLook.copy(player.position);
   camLook.y += 0.9;
   camera.position
@@ -1454,7 +1457,7 @@ function step() {
   player.rotation.set(0, flight.heading, 0);
   body.rotation.set(-flight.pitch * (flying ? 1 : .9) - flight.recoil * 0.25, 0, flight.bank, "YXZ");
   body.position.set(0, standing ? Math.sin(t * 1.3) * 0.025 - crouch * 0.4 : Math.sin(t * 2.3) * 0.15 * (1 - fold.legs), -flight.recoil);
-  if (mode === 'walk') {
+  if (mode === 'walk' || mode === 'landed') {
     body.position.y += .06 * companion.gait * Math.sin(companion.phase * 2);
     body.rotation.z += .036 * companion.gait * Math.sin(companion.phase);
   }

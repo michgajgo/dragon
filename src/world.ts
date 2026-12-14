@@ -59,7 +59,10 @@ export function createWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): 
   sunLight.shadow.bias = -0.0003;
   sunLight.shadow.normalBias = 0.025;
   scene.add(sunLight, sunLight.target);
-  scene.add(new THREE.HemisphereLight(0xb6d3ff, 0x836045, .76));
+  sunLight.layers.enable(2);
+  const fill = new THREE.HemisphereLight(0xb6d3ff, 0x836045, .76);
+  fill.layers.enable(2);
+  scene.add(fill);
 
   scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
 

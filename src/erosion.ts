@@ -65,6 +65,7 @@ export function excavate(at:THREE.Vector3,power:number) {
         const id=i+j*nx, y=heights[id];
         const d=Math.hypot(i-cx,j-cz)*cell/r;
         if(d>=1 || y<-12) continue;
+        if(s.group.userData.protectedGround?.(x0+i*cell,z0+j*cell)) continue;
         if(!s.original.has(id)) s.original.set(id,y);
         const ragged=.88+.18*Math.sin(i*21.37+j*9.18);
         const depth=Math.max(0,1-d*d)**2*(r*.48+Math.max(0,y-at.y)*.86);
