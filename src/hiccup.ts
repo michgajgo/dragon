@@ -40,9 +40,8 @@ export type FigurePose = {
   crouch: number;
   /** 0..1 seated in the saddle */
   sit: number;
-  /** 0..1 seated on the ground, with feet planted in front */
-  groundSit?: number;
-  shore?: boolean;
+  /** 0..1 blend into the shared sitting pose from the opening scene */
+  shore?: number;
   /** leaning into a turn, radians, positive to the right */
   lean: number;
   /** where the head turns, radians to the left */
@@ -244,6 +243,8 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
   const root = new THREE.Group();
   root.name = who;
   const astrid = who==='astrid';
+  const figureScale = astrid ? .935 : 1;
+  const seat = (HIP_Y - 0.11) * figureScale;
   const fig = new THREE.Group();
   root.add(fig);
   const bone = (parent: THREE.Object3D, x: number, y: number, z: number) => {
@@ -288,7 +289,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
   const bindMatrix = fig.matrixWorld.clone();
   for (const A of arms) A.arm.rotation.z = 0;
 
-  fig.scale.setScalar(astrid ? .935 : 1);
+  fig.scale.setScalar(figureScale);
   loadFigure(who)
     .then(parts => {
       for (const {geo,mat} of parts) {
@@ -320,7 +321,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     move += (clamp(s.speed / 1.2, 0, 1) - move) * ease(7);
     runK += (clamp(s.run, 0, 1) - runK) * ease(5);
     const sit = s.sit;
-    const groundSit = s.groundSit ?? 0;
+    const shore = s.shore ?? 0;
     const stand = 1 - sit;
     // a stride is two steps; it lengthens as the run picks up so the feet keep pace with the ground
     const stride = strideLength(s.run) * SCALE;
@@ -339,7 +340,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     const shift = Math.sin(s.t * 0.45);
 
     // ---------- pelvis ----------
-    const hx = 0.06 * r + 0.3 * s.crouch * stand + sit * -0.08 - .22 * groundSit;
+    const hx = 0.06 * r + 0.3 * s.crouch * stand + sit * -0.08;
     const hyaw = -0.12 * g * (1 - 0.4 * r) * sp;
     const hroll = 0.035 * idle * shift + 0.03 * g * Math.cos(phase * 2) * (1 - r);
     set(hips, hx, hyaw, hroll);
@@ -358,8 +359,6 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       kn += Math.max(0, shift * L.s) * 0.08 * idle;
       th += -0.95 * s.crouch - 0.65 * s.air;
       kn += 1.8 * s.crouch + 1.25 * s.air;
-      th = lerp(th, -1.29, groundSit);
-      kn = lerp(kn, 2.51, groundSit);
       const toe = 0.38 * g * Math.max(0, -s1) * (1 - swing) - 0.15 * swing * g;
       // in the saddle: knees forward and apart round the dragon's neck, shins down its sides
       set(L.thigh, lerp(th, -1.25, sit), 0.12 * sit * L.s, lerp(0.02 * L.s, 0.42 * L.s, sit));
@@ -388,9 +387,9 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       const fwd = A.s > 0 ? -sp : sp; // > 0 while this arm swings forward
       const ax = -armA * fwd + 0.03 * idle * breathe - 0.25 * s.air;
       const az = (0.08 + 0.12 * r + 0.75 * s.air + 0.02 * breathe * idle) * A.s;
-      set(A.arm, lerp(lerp(ax, -.55, groundSit), -1.13 - tuck * 0.3, sit), 0, lerp(az, 0.1 * A.s, sit));
+      set(A.arm, lerp(ax, -1.13 - tuck * 0.3, sit), 0, lerp(az, 0.1 * A.s, sit));
       const fold = 0.12 + lerp(0.1, 1.35, r) * g + 0.28 * g * Math.max(0, fwd) * (1 - r) + 0.35 * s.air + 0.3 * s.crouch;
-      set(A.fore, -lerp(lerp(fold, .64, groundSit), 0.5, sit), 0, 0);
+      set(A.fore, -lerp(fold, 0.5, sit), 0, 0);
       set(A.hand, lerp(-0.08 - 0.1 * r, 0.1, sit), 0, 0);
       // in the saddle the forearms turn the palms down onto the crosswise grip, shared over elbow and wrist
       A.fore.quaternion.multiply(qT.setFromAxisAngle(Y, -0.75 * sit * A.s));
@@ -400,20 +399,25 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
       set(A.f1, 0, 0, -curl * A.s);
       set(A.f2, 0, 0, -curl * 0.95 * A.s);
     }
-    if (s.shore) {
-      set(hips,-.075,0,.013*shift);
-      set(spine,.15+.014*breathe,0,.012*shift);
-      set(chest,.065+.009*breathe,0,0);
-      set(neck,-.08,0,0);
-      set(head,-.065+.025*Math.sin(s.t*.46),s.look,.018*shift);
+    if (shore > 0) {
+      const blend = (o: THREE.Object3D, x: number, y = 0, z = 0) =>
+        o.quaternion.slerp(qT.setFromEuler(e.set(x,y,z)), shore);
+      const seatedHipY = HIP_Y - (seat + (astrid ? .018 : .064)) / figureScale;
+      hips.position.y = lerp(hips.position.y, seatedHipY, shore);
+      hips.position.x *= 1 - shore;
+      blend(hips,-.075,0,.013*shift);
+      blend(spine,.15+.014*breathe,0,.012*shift);
+      blend(chest,.065+.009*breathe);
+      blend(neck,-.08);
+      blend(head,-.065+.025*Math.sin(s.t*.46),s.look,.018*shift);
       for (const L of legs) {
-        set(L.thigh,-1.96+.09*L.s,.15*L.s,.13*L.s);
-        set(L.shin,1.17+.12*L.s); set(L.foot,.72);
+        blend(L.thigh,-1.96+.09*L.s,.15*L.s,.13*L.s);
+        blend(L.shin,1.17+.12*L.s); blend(L.foot,.72);
       }
       for (const A of arms) {
-        set(A.arm,-.82,.04*A.s,.19*A.s);
-        set(A.fore,-.91,-.28*A.s,0); set(A.hand,.12);
-        set(A.f1,0,0,-.35*A.s); set(A.f2,0,0,-.28*A.s);
+        blend(A.arm,-.82,.04*A.s,.19*A.s);
+        blend(A.fore,-.91,-.28*A.s); blend(A.hand,.12);
+        blend(A.f1,0,0,-.35*A.s); blend(A.f2,0,0,-.28*A.s);
       }
     }
   };
@@ -529,7 +533,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     reach,
     plant,
     eye: 1.66 * SCALE,
-    seat: (HIP_Y - 0.11) * (astrid ? .935 : 1),
+    seat,
     ankle: ANKLE * SCALE,
     fists: [arms[0].fist, arms[1].fist],
     ankles: [legs[0].foot, legs[1].foot],
