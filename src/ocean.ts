@@ -265,7 +265,7 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
       uNormals: { value: normals },
       uSky: { value: skyCube },
       uSunDir: { value: sunDir.clone() },
-      uSunColor: { value: new THREE.Color(1.0, 0.6, 0.34).multiplyScalar(2.0) },
+      uSunColor: { value: new THREE.Color(1.0, 0.73, 0.34).multiplyScalar(2.0) },
       uDeep: { value: new THREE.Color(0x113e54) },
       uScatter: { value: new THREE.Color(0x257480) },
       uFogDensity: { value: 0.00016 },

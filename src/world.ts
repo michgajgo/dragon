@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import {dent, excavate, restoreTerrain} from './erosion';
 import { asset } from "./asset";
-import type { Sky } from "three/examples/jsm/objects/Sky.js";
 import { createSunsetSky, installHazeFog } from "./sky";
 import { createOcean, seaReflections, waterNormals, waveHeightGLSL, waveUniform } from "./ocean";
 import { fallbackSteps } from "./shaderFallback";
@@ -18,7 +17,7 @@ export type World = {
   island: Island;
   archipelago: { info: () => IsleInfo[]; built: () => number };
   ocean: ReturnType<typeof createOcean>;
-  sky: Sky;
+  sky: ReturnType<typeof createSunsetSky>["sky"];
   sun: THREE.Vector3;
   sunLight: THREE.DirectionalLight;
   rocks: Rock[];

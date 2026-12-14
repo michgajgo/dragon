@@ -144,8 +144,8 @@ export function createClouds(sunDir: THREE.Vector3, field: number, haze: string)
       uMap: { value: new THREE.TextureLoader().load(asset('/textures/vapour.png')) },
       uTime: { value: 0 },
       // evening light: sunlit sides peach and gold, shaded sides dusky violet
-      uLit: { value: new THREE.Color(1.62, .98, .64) },
-      uShadow: { value: new THREE.Color(.225, .235, .34) },
+      uLit: { value: new THREE.Color(1.63, .83, .84) },
+      uShadow: { value: new THREE.Color(.34, .17, .31) },
       uSunDir: { value: sunDir.clone().normalize() },
       uFogDensity: { value: 0.00012 },
     },
