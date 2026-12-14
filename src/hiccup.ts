@@ -243,7 +243,8 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
   const root = new THREE.Group();
   root.name = who;
   const astrid = who==='astrid';
-  const seat = (HIP_Y - 0.11) * (astrid ? .935 : 1);
+  const figureScale = astrid ? .935 : 1;
+  const seat = (HIP_Y - 0.11) * figureScale;
   const fig = new THREE.Group();
   root.add(fig);
   const bone = (parent: THREE.Object3D, x: number, y: number, z: number) => {
@@ -288,7 +289,7 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
   const bindMatrix = fig.matrixWorld.clone();
   for (const A of arms) A.arm.rotation.z = 0;
 
-  fig.scale.setScalar(astrid ? .935 : 1);
+  fig.scale.setScalar(figureScale);
   loadFigure(who)
     .then(parts => {
       for (const {geo,mat} of parts) {
@@ -401,7 +402,8 @@ export function createFigure(who:Rider, onError:()=>void): Figure {
     if (shore > 0) {
       const blend = (o: THREE.Object3D, x: number, y = 0, z = 0) =>
         o.quaternion.slerp(qT.setFromEuler(e.set(x,y,z)), shore);
-      hips.position.y = lerp(hips.position.y, HIP_Y - seat - (astrid ? .018 : .064), shore);
+      const seatedHipY = HIP_Y - (seat + (astrid ? .018 : .064)) / figureScale;
+      hips.position.y = lerp(hips.position.y, seatedHipY, shore);
       hips.position.x *= 1 - shore;
       blend(hips,-.075,0,.013*shift);
       blend(spine,.15+.014*breathe,0,.012*shift);
