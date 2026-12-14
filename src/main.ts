@@ -435,7 +435,7 @@ function setScreen(s: Screen) {
   hud.hidden = s === "title";
   hud.inert = s !== "play";
   pauseEl.hidden = s !== "pause";
-  sound.setMusicLevel(s === "pause" ? 0.23 : 0.36);
+  sound.setMusicLevel(s === "pause" ? 0.115 : 0.18);
   sound.setMusic(s !== 'title' && settings.music);
   if (s === "pause") select(pauseEl, 0);
   if (s !== "play") {

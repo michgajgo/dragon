@@ -28,7 +28,7 @@ export class Sound {
   private music: HTMLAudioElement;
   private musicGain: GainNode;
   private musicOn = false;
-  private musicLevel = 0.5;
+  private musicLevel = 0.18;
 
   constructor() {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
