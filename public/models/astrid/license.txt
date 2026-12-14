@@ -1,0 +1,11 @@
+Model Information:
+* title:	Astrid
+* source:	https://sketchfab.com/3d-models/astrid-6c6f41775ac04a1782a1b3bcf2251c5d
+* author:	patrick.ambrose2840 (https://sketchfab.com/patrick.ambrose2840)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Astrid" (https://sketchfab.com/3d-models/astrid-6c6f41775ac04a1782a1b3bcf2251c5d) by patrick.ambrose2840 (https://sketchfab.com/patrick.ambrose2840) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

@@ -2,12 +2,12 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0d151d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <title>MB · 드래곤 비행</title>
+    <title>드래곤 비행 · 성주현</title>
     <meta name="description" content="드래곤을 타고 노을 지는 하늘과 절벽 섬 사이를 나는 3D 비행 게임" />
-    <meta property="og:title" content="MB · 드래곤 비행" />
+    <meta property="og:title" content="드래곤 비행 · 성주현" />
     <meta property="og:description" content="드래곤을 타고 노을 지는 하늘과 절벽 섬 사이를 나는 3D 비행 게임" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://mb-dragon.baze.cloud/" />
@@ -18,32 +18,18 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&display=swap" />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body class="on-title">
-    <canvas id="scene" aria-label="드래곤 비행 화면"></canvas>
-
-    <section id="title" class="title" aria-label="시작 화면">
-      <h1 class="logo" aria-label="MB">
-        <svg viewBox="0 0 220 200" aria-hidden="true">
-          <path class="logo-diamond" d="M112 8 L212 104 L114 192 L8 98 Z" />
-          <path class="logo-diamond inner" d="M112 22 L198 104 L114 178 L22 98 Z" />
-          <text x="112" y="132" text-anchor="middle">MB</text>
-        </svg>
-      </h1>
-      <div class="board" id="title-board">
-        <nav class="menu" aria-label="시작 메뉴">
-          <button type="button" class="menu-item" data-act="new">새 게임</button>
-          <button type="button" class="menu-item" data-act="continue" id="menu-continue">이어서 하기</button>
-          <button type="button" class="menu-item" data-act="settings">설정</button>
-        </nav>
-      </div>
-      <p class="version">2026 · ver 1.1</p>
-    </section>
+    <canvas id="scene" aria-label="드래곤 비행. 시작 화면 왼쪽 히컵은 1번, 오른쪽 아스트리드는 2번 키로 선택할 수 있어요." aria-keyshortcuts="1 2"></canvas>
+    <picture id="opening" aria-hidden="true">
+      <source media="(max-aspect-ratio: 2/3)" srcset="/textures/opening-tall.webp" />
+      <source media="(max-aspect-ratio: 11/10)" srcset="/textures/opening-square.webp" />
+      <img src="/textures/opening-wide.webp" width="2112" height="960" fetchpriority="high" alt="" />
+    </picture>
+    <footer class="signature">제작자 : <strong>성주현</strong></footer>
 
     <div id="hud" class="hud" hidden>
       <div class="readout" aria-live="off">
@@ -65,12 +51,16 @@
       <div id="stick" class="stick" hidden aria-label="조이스틱">
         <div class="stick-base"><div class="stick-knob"></div></div>
       </div>
+      <div class="ctx-bar">
+        <button id="ctx" class="ctx" type="button" aria-keyshortcuts="E" hidden><span>착륙</span><kbd>E</kbd></button>
+        <button id="ctx2" class="ctx" type="button" aria-keyshortcuts="Space" hidden><span>날아오르기</span><kbd>Space</kbd></button>
+      </div>
       <div class="actions">
         <button id="boost" class="action boost" type="button">가속</button>
         <button id="fire" class="action fire" type="button"><span>발사</span><i class="charge"></i></button>
       </div>
-      <p id="toast" class="toast" role="status"></p>
     </div>
+    <p id="toast" class="toast" role="status"></p>
 
     <div id="pause-menu" class="overlay" hidden>
       <div class="card" role="dialog" aria-modal="true" aria-labelledby="pause-h">
@@ -80,6 +70,13 @@
           <button type="button" class="menu-item" data-act="settings">설정</button>
           <button type="button" class="menu-item" data-act="title">처음 화면으로</button>
         </nav>
+        <p class="byline">제작자 : 성주현</p>
+        <div class="credits">
+          <a href="https://sketchfab.com/3d-models/pc-computer-school-of-dragons-hiccup-b9f30b19e6fc499aafa64d1593c031ad" target="_blank" rel="noopener">히컵 · paytonjaramillo04</a><br>
+          <a href="https://sketchfab.com/3d-models/astrid-6c6f41775ac04a1782a1b3bcf2251c5d" target="_blank" rel="noopener">아스트리드 · patrick.ambrose2840</a><br>
+          <a href="https://sketchfab.com/3d-models/toothless-the-talking-dragon-d4712e864cc6463c889b61e088d701ab" target="_blank" rel="noopener">투슬리스 · donmcdonough</a><br>
+          모델 곡면·재질·동작 수정 · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> · 바위 질감 Poly Haven (CC0)
+        </div>
       </div>
     </div>
 
@@ -115,9 +112,6 @@
           <input id="set-music" type="checkbox" class="switch" />
         </label>
         <button type="button" class="primary" id="settings-close">닫기</button>
-        <p class="credits">
-          3D 모델: “Toothless the Talking Dragon” by donmcdonough, “PC Computer - School of Dragons - Hiccup” by paytonjaramillo04 (Sketchfab, CC-BY-4.0) · 바위 질감: Poly Haven (CC0)
-        </p>
       </div>
     </div>
 

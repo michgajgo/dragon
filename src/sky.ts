@@ -6,15 +6,21 @@ import { Sky } from "three/examples/jsm/objects/Sky.js";
 // dusky away from it), so islands sink into the haze instead of into a flat grey.
 
 export const SUNSET = {
-  elevation: 3.2,
-  azimuth: 152,
-  turbidity: 7.5,
-  rayleigh: 2.4,
-  mieCoefficient: 0.0065,
+  elevation: 5.8,
+  azimuth: 86,
+  turbidity: 5.3,
+  rayleigh: 2.56,
+  mieCoefficient: 0.0058,
   mieDirectionalG: 0.88,
   /** the low sun is dim in the sky model; brighten the whole sky */
-  boost: 1.9,
+  boost: 1.08,
 };
+
+// Linear-light pigments shared by the visible sky, reflections and the distant haze.
+const gold = new THREE.Color(1.18, .79, .37);
+const rose = new THREE.Color(1.24, .47, .66);
+const twilight = new THREE.Color(.78, .65, 1.04);
+const pigmentGLSL = (c: THREE.Color) => `vec3(${c.toArray().map(v => v.toFixed(3)).join(',')})`;
 
 function patchSky(sky: Sky) {
   const m = sky.material as THREE.ShaderMaterial;
@@ -31,7 +37,12 @@ function patchSky(sky: Sky) {
   m.fragmentShader = m.fragmentShader.replace(
     "float sundisk = smoothstep( sunAngularDiameterCos, sunAngularDiameterCos + 0.00002, cosTheta );",
     "float sundisk = smoothstep( 0.99968, 0.99988, cosTheta );",
-  );
+  ).replace('gl_FragColor = vec4( retColor, 1.0 );', `
+    float sunward = smoothstep(.46,.97,cosTheta);
+    float upper = smoothstep(.14,.62,direction.y);
+    vec3 pigment = mix(mix(${pigmentGLSL(rose)},${pigmentGLSL(gold)},sunward),${pigmentGLSL(twilight)},upper);
+    float brightness = dot(retColor,vec3(.35,.50,.15));
+    gl_FragColor = vec4(mix(retColor,brightness*pigment,.84-.15*upper),1.);`);
   const u = m.uniforms;
   u.turbidity.value = SUNSET.turbidity;
   u.rayleigh.value = SUNSET.rayleigh;
@@ -39,8 +50,8 @@ function patchSky(sky: Sky) {
   u.mieDirectionalG.value = SUNSET.mieDirectionalG;
 }
 
-/** The sky shader's colour for a direction, worked out on the CPU (without the sun disc). Linear. */
-export function skyRadiance(d: THREE.Vector3, s: THREE.Vector3, out = new THREE.Color()) {
+/** The sky shader's colour for a direction, worked out on the CPU. Linear. */
+export function skyRadiance(d: THREE.Vector3, s: THREE.Vector3, out = new THREE.Color(), includeSun = false) {
   const totalRayleigh = [5.804542996261093e-6, 1.3562911419845635e-5, 3.0265902468824876e-5];
   const mieConst = [1.8399918514433978e14, 2.7798023919660528e14, 4.0790479543861094e14];
   const cutoff = 1.6110731556870734;
@@ -53,6 +64,7 @@ export function skyRadiance(d: THREE.Vector3, s: THREE.Vector3, out = new THREE.
   const inv = 1 / (Math.cos(zen) + 0.15 * Math.pow(93.885 - (zen * 180) / Math.PI, -1.253));
   const sR = 8.4e3 * inv, sM = 1.25e3 * inv;
   const cosT = d.dot(s);
+  const disk = includeSun ? THREE.MathUtils.smoothstep(cosT, .99968, .99988) * sunE * 19000 : 0;
   const rPhase = (3 / (16 * Math.PI)) * (1 + Math.pow(cosT * 0.5 + 0.5, 2));
   const g = SUNSET.mieDirectionalG;
   const mPhase = (1 / (4 * Math.PI)) * ((1 - g * g) / Math.pow(1 - 2 * g * cosT + g * g, 1.5));
@@ -65,10 +77,43 @@ export function skyRadiance(d: THREE.Vector3, s: THREE.Vector3, out = new THREE.
     const ratio = (bR * rPhase + bM * mPhase) / (bR + bM);
     let lin = Math.pow(sunE * ratio * (1 - fex), 1.5);
     lin *= 1 + (Math.pow(sunE * ratio * fex, 0.5) - 1) * k;
-    const tex = (lin + 0.1 * fex) * 0.04 + [0, 0.0003, 0.00075][i];
+    const tex = (lin + (0.1 + disk) * fex) * 0.04 + [0, 0.0003, 0.00075][i];
     rgb[i] = Math.pow(tex, 1 / (1.2 + 1.2 * sunfade));
   }
-  return out.setRGB(rgb[0], rgb[1], rgb[2], THREE.LinearSRGBColorSpace);
+  const sunward = THREE.MathUtils.smoothstep(cosT, .46, .97);
+  const upper = THREE.MathUtils.smoothstep(d.y, .14, .62);
+  const brightness = rgb[0]*.35 + rgb[1]*.50 + rgb[2]*.15;
+  return out.copy(rose).lerp(gold, sunward).lerp(twilight, upper).multiplyScalar(brightness)
+    .lerp(new THREE.Color(rgb[0], rgb[1], rgb[2]), .16 + .15*upper);
+}
+
+function createSkyMesh(sun: THREE.Vector3) {
+  // Apple WebKit failed to link SkyShader without a diagnostic. Use the same
+  // radiance baked into sphere vertices there, for both sky and reflections.
+  if (/iPad|iPhone|iPod|\bVersion\/[\d.]+.*\bSafari\//.test(navigator.userAgent)) {
+    const geometry = new THREE.SphereGeometry(1, 288, 144);
+    const from = new THREE.Vector3(-1, 0, 0);
+    const rotation = new THREE.Quaternion().setFromUnitVectors(from, sun);
+    geometry.applyQuaternion(rotation);
+    const position = geometry.getAttribute('position');
+    const colors = new Float32Array(position.count * 3);
+    const direction = new THREE.Vector3();
+    const color = new THREE.Color();
+    for (let i = 0; i < position.count; i++) {
+      direction.fromBufferAttribute(position, i).normalize();
+      skyRadiance(direction, sun, color, true).toArray(colors, i * 3);
+    }
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const sky = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false, vertexColors: true,
+    }));
+    sky.renderOrder = -1;
+    return sky;
+  }
+  const sky = new Sky();
+  patchSky(sky);
+  sky.material.uniforms.sunPosition.value.copy(sun);
+  return sky;
 }
 
 const HAZE_STEPS = 16;
@@ -80,20 +125,17 @@ export function createSunsetSky(renderer: THREE.WebGLRenderer) {
     THREE.MathUtils.degToRad(SUNSET.azimuth),
   );
 
-  const sky = new Sky();
+  const sky = createSkyMesh(sun);
   sky.scale.setScalar(20000);
-  patchSky(sky);
-  sky.material.uniforms.sunPosition.value.copy(sun);
 
   // the sky captured once: water reflections (kept bright enough for the sun's glow) and image-based lighting
   const envScene = new THREE.Scene();
-  const envSky = new Sky();
+  const envSky = sky.clone();
   envSky.scale.setScalar(1000);
-  patchSky(envSky);
-  envSky.material.uniforms.sunPosition.value.copy(sun);
   envScene.add(envSky);
   const cubeRT = new THREE.WebGLCubeRenderTarget(512, {
     type: THREE.HalfFloatType,
+    depthBuffer: false,
     generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter,
   });

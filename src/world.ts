@@ -1,27 +1,30 @@
 import * as THREE from "three";
+import {dent, excavate, restoreTerrain} from './erosion';
 import { asset } from "./asset";
-import type { Sky } from "three/examples/jsm/objects/Sky.js";
 import { createSunsetSky, installHazeFog } from "./sky";
-import { createOcean, waveHeightGLSL, waveUniform } from "./ocean";
+import { createOcean, seaReflections, waterNormals, waveHeightGLSL, waveUniform } from "./ocean";
+import { fallbackSteps } from "./shaderFallback";
 import { createClouds } from "./clouds";
 import { Spray } from "./spray";
 import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { fbm, hash3, noise3, rand, smoothstepJS } from "./noise";
+import { fbm, hash3, noise3, mulberry, smoothstepJS } from "./noise";
 import { createIsland, ISLAND_SINK, type Island } from "./island";
 import { createArchipelago, type IsleInfo } from "./archipelago";
 
-export type Rock = { pos: THREE.Vector3; radius: number; height: number };
+export type Rock = { pos: THREE.Vector3; radius: number; height: number; damaged?: THREE.Mesh };
 
 export type World = {
   island: Island;
   archipelago: { info: () => IsleInfo[]; built: () => number };
   ocean: ReturnType<typeof createOcean>;
-  sky: Sky;
+  sky: ReturnType<typeof createSunsetSky>["sky"];
   sun: THREE.Vector3;
   sunLight: THREE.DirectionalLight;
   rocks: Rock[];
+  damage:(at:THREE.Vector3,power:number,rock?:Rock)=>void;
+  resetDamage:()=>void;
   spray: Spray;
-  update: (dt: number, t: number, focus: THREE.Vector3) => void;
+  update: (dt: number, t: number, focus: THREE.Vector3, view: THREE.Frustum) => void;
 };
 
 const ROCK_FIELD = 5200;
@@ -31,9 +34,9 @@ const ROCK_VARIANTS = 16;
 const SINK_START = 1700;
 const SINK_K = 0.0002;
 export const FOG_COLOR = new THREE.Color(0xb9c3c6);
-export const FOG_DENSITY = 0.0002;
+export const FOG_DENSITY = 0.000168;
 // rocks closer than this get the detailed mesh
-const ROCK_NEAR = 750;
+const ROCK_NEAR = 485;
 
 export function createWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): World {
   const sunset = createSunsetSky(renderer);
@@ -42,13 +45,13 @@ export function createWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): 
   const { sky, sun, cubeRT } = sunset;
   scene.add(sky);
   scene.environment = sunset.environment;
-  scene.environmentIntensity = 0.6;
+  scene.environmentIntensity = .86;
 
   const ocean = createOcean(cubeRT.texture, sun);
   scene.add(ocean.mesh);
 
   // low evening sun: warm and strong, with a dusky violet sky fill
-  const sunLight = new THREE.DirectionalLight(new THREE.Color(1.0, 0.64, 0.4), 2.7);
+  const sunLight = new THREE.DirectionalLight(new THREE.Color(1.0, .645, .375), 3.65);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   const sc = sunLight.shadow.camera;
@@ -56,7 +59,7 @@ export function createWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): 
   sunLight.shadow.bias = -0.0003;
   sunLight.shadow.normalBias = 0.025;
   scene.add(sunLight, sunLight.target);
-  scene.add(new THREE.HemisphereLight(0x9c96c8, 0x2a2026, 0.34));
+  scene.add(new THREE.HemisphereLight(0xb6d3ff, 0x836045, .76));
 
   scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
 
@@ -82,32 +85,37 @@ export function createWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): 
   const rockField = makeRocks(scene, island);
   const spray = new Spray(scene, sun, FOG_COLOR, FOG_DENSITY);
 
-  const update = (_dt: number, t: number, focus: THREE.Vector3) => {
+  const update = (_dt: number, t: number, focus: THREE.Vector3, view: THREE.Frustum) => {
+    seaTime.value = t;
+    clouds.material.uniforms.uTime.value = t;
     ocean.update(t, focus);
     sky.position.copy(focus);
     sunLight.position.copy(focus).addScaledVector(sun, 90);
     sunLight.target.position.copy(focus);
-    island.update(t, focus);
-    rockField.update(t, focus);
+    island.update(t, focus, view);
+    rockField.update(t, focus, view);
     spray.flush();
   };
 
-  return { island, archipelago, ocean, sky, sun, sunLight, rocks: rockField.rocks, spray, update };
+  return { island, archipelago, ocean, sky, sun, sunLight, rocks: rockField.rocks, damage:rockField.damage,resetDamage:rockField.resetDamage, spray, update };
 }
 
 // ---------- sea stacks ----------
 type StackShape = { seed: number; height: number; radius: number; top: number; lean: number; leanDir: number; bed: number; warm: number };
 
+const stackRandom = mulberry(2407);
+const rand = (a: number, b: number) => a + stackRandom() * (b-a);
+
 function randomStack(): StackShape {
   return {
-    seed: Math.floor(Math.random() * 1e6),
-    height: rand(25, 110),
-    radius: rand(8, 26),
-    top: rand(0.45, 0.8),
-    lean: rand(-0.12, 0.12),
+    seed: Math.floor(stackRandom() * 1e6),
+    height: rand(18, 107),
+    radius: rand(10, 29),
+    top: rand(0.22, 0.78),
+    lean: rand(-0.18, 0.18),
     leanDir: rand(0, Math.PI * 2),
     bed: rand(2.2, 5.5),
-    warm: Math.random(),
+    warm: stackRandom(),
   };
 }
 
@@ -135,10 +143,10 @@ function rockGeometry(sh: StackShape, radial: number, rings: number) {
     const isCapCentre = rxz < 0.01;
 
     // big lumps and buttresses
-    let f = fbm(cx * 1.4, y / 26, cz * 1.4, seed, 3) * 0.34;
+    let f = fbm(cx * 1.4, y / 26, cz * 1.4, seed, 3) * 0.46;
     // vertical joints: sharp creases running down the face
     const j = noise3(cx * 3.2 + 9, y / 55, cz * 3.2, seed + 5);
-    f -= Math.pow(1 - Math.abs(j), 6) * 0.1;
+    f -= Math.pow(1 - Math.abs(j), 6) * 0.14;
     // rock beds: harder layers stand out, softer ones are eaten back
     const layer = y / sh.bed + noise3(cx * 2, y / 30, cz * 2, seed + 7) * 0.6;
     const li = Math.floor(layer);
@@ -150,7 +158,7 @@ function rockGeometry(sh: StackShape, radial: number, rings: number) {
     f += fbm(cx * 6 + 3, y / 5, cz * 6, seed + 11, 2) * 0.07;
     // the wave-cut notch and the scree skirt below it
     f -= 0.13 * Math.exp(-(((y - 1.4) / 1.9) ** 2));
-    f += 0.18 * smoothstepJS(-1, -6, y);
+    f += (0.28 + j*.12) * smoothstepJS(9, -4, y);
     // the crown rounds off and breaks up
     f -= smoothstepJS(0.9, 1, h) * 0.22;
 
@@ -158,7 +166,7 @@ function rockGeometry(sh: StackShape, radial: number, rings: number) {
       v.x *= 1 + f;
       v.z *= 1 + f;
     }
-    if (h > 0.999) v.y += fbm(v.x / 9, 0, v.z / 9, seed + 13, 3) * height * 0.07 - rxz * 0.05;
+    if (h > .72) v.y += smoothstepJS(.72, 1, h) * (fbm(v.x / 9, 0, v.z / 9, seed + 13, 3) * height * .16 + v.x * .21 - rxz * .09);
     // lean the whole column a little
     const lean = sh.lean * h * h * height;
     v.x += Math.cos(sh.leanDir) * lean;
@@ -207,9 +215,37 @@ export function rockTextures() {
   return rockTex;
 }
 
+/** the sea's clock for the rock shaders, so the wash at their foot rides the same swell as the water */
+const seaTime = { value: 0 };
+const seaWaves = waveUniform();
+
+// A 3D noise in world space for the rocks' broad colour variation: unlike the photo maps it never repeats.
+export const rockNoiseGLSL = /* glsl */ `
+float rkHash(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+float rkNoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  vec2 e = vec2(1.0, 0.0);
+  return mix(
+    mix(mix(rkHash(i), rkHash(i + e.xyy), f.x), mix(rkHash(i + e.yxy), rkHash(i + e.xxy), f.x), f.y),
+    mix(mix(rkHash(i + e.yyx), rkHash(i + e.xyx), f.x), mix(rkHash(i + e.yxx), rkHash(i + e.xxx), f.x), f.y),
+    f.z);
+}
+// -1..1, patches from about 70 m down to 8 m
+float rkBroad(vec3 p) {
+  float n = rkNoise(p / 23.0) * 0.5 + rkNoise(mat3(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64) * p / 8.5) * 0.3 + rkNoise(p / 67.0 + 11.0) * 0.2;
+  return clamp((n - 0.5) * 2.4, -1.0, 1.0);
+}
+`;
+
 export function rockMaterial(sink = sinkGLSL, appear: THREE.IUniform = { value: 1 }) {
-  const uniforms = { ...rockTextures(), uScale: { value: 1 / 7 }, uAppear: appear };
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  const uniforms = { ...rockTextures(), uScale: { value: 1 / 7 }, uAppear: appear, uSeaTime: seaTime, uWaves: seaWaves };
+  const mat = new THREE.MeshStandardMaterial({ name: "rock", vertexColors: true, roughness: 1, metalness: 0 });
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
@@ -247,9 +283,16 @@ export function rockMaterial(sink = sinkGLSL, appear: THREE.IUniform = { value: 
         uniform sampler2D tArm;
         uniform float uScale;
         uniform float uAppear;
+        uniform float uSeaTime;
         varying vec3 vTP;
         varying vec3 vTN;
-        varying float vH;`,
+        varying float vH;
+        #if FALLBACK_STEP < 3
+        ${waveHeightGLSL}
+        #endif
+        #if FALLBACK_STEP < 2
+        ${rockNoiseGLSL}
+        #endif`,
       )
       .replace(
         "#include <color_fragment>",
@@ -261,17 +304,51 @@ export function rockMaterial(sink = sinkGLSL, appear: THREE.IUniform = { value: 
         vec2 uvX = vTP.zy * uScale; uvX.x *= sgn.x;
         vec2 uvY = vTP.xz * uScale; uvY.x *= sgn.y;
         vec2 uvZ = vTP.xy * uScale; uvZ.x *= -sgn.z;
-        vec3 alb = texture2D(tAlb, uvX).rgb * bw.x + texture2D(tAlb, uvY).rgb * bw.y + texture2D(tAlb, uvZ).rgb * bw.z;
-        // a second, much larger projection breaks up the tiling
-        float k2 = 0.17;
-        vec3 macro = texture2D(tAlb, uvX * k2 + 0.31).rgb * bw.x + texture2D(tAlb, uvY * k2 + 0.57).rgb * bw.y + texture2D(tAlb, uvZ * k2 + 0.13).rgb * bw.z;
+        // The photo maps repeat every 7 m. From a few dozen metres off, the big blotches and bumps of each tile
+        // line up into a grid of dots, so with distance only their fine grain is kept (each map minus its own
+        // blurred copy), that grain fades out too, and the broad variation comes from a noise that never repeats.
+        float rd = length(vViewPosition);
+        float hp = smoothstep(16.0, 80.0, rd);
+        float fade = smoothstep(70.0, 280.0, rd);
+        vec3 albMean = vec3(0.232, 0.145, 0.084);
+        vec3 armMean = vec3(0.915, 0.818, 0.005);
+        vec3 alb = albMean, arm = armMean;
+        if (fade < 1.) {
+        alb = texture2D(tAlb, uvX).rgb * bw.x + texture2D(tAlb, uvY).rgb * bw.y + texture2D(tAlb, uvZ).rgb * bw.z;
+        arm = texture2D(tArm, uvX).rgb * bw.x + texture2D(tArm, uvY).rgb * bw.y + texture2D(tArm, uvZ).rgb * bw.z;
+        #if FALLBACK_STEP < 1
+        if (hp > 0.0 && fade < 1.0) {
+          vec3 albLo = textureLod(tAlb, uvX, 6.0).rgb * bw.x + textureLod(tAlb, uvY, 6.0).rgb * bw.y + textureLod(tAlb, uvZ, 6.0).rgb * bw.z;
+          vec3 armLo = textureLod(tArm, uvX, 6.0).rgb * bw.x + textureLod(tArm, uvY, 6.0).rgb * bw.y + textureLod(tArm, uvZ, 6.0).rgb * bw.z;
+          alb = mix(alb, max(alb - albLo + albMean, 0.0), hp);
+          arm = mix(arm, clamp(arm - armLo + armMean, 0.0, 1.0), hp);
+        }
+        #endif
+        alb = mix(alb, albMean, fade);
+        arm = mix(arm, armMean, fade);
+        }
+        #if FALLBACK_STEP < 2
+        float bv = rkBroad(vTP);
+        #else
+        float bv = 0.0;
+        #endif
         float lum = dot(alb, vec3(0.299, 0.587, 0.114));
-        float mlum = dot(macro, vec3(0.299, 0.587, 0.114));
+        float mlum = 0.164 + bv * 0.06;
         // keep the stone's detail but pull its colour toward the grey-brown of sea cliffs
-        alb = mix(vec3(lum), alb, 0.35) * (0.7 + mlum * 0.9);
-        vec3 arm = texture2D(tArm, uvX).rgb * bw.x + texture2D(tArm, uvY).rgb * bw.y + texture2D(tArm, uvZ).rgb * bw.z;
+        alb = mix(vec3(lum), alb, 0.35) * (0.7 + mlum * 0.9) * (1.0 + bv * 0.3);
         float rockAO = mix(1.0, arm.r, 0.85);
-        vec3 stone = alb * vColor.rgb * 2.3;
+        vec3 stone = alb * vColor.rgb * vec3(2.33,2.68,3.18);
+        #if FALLBACK_STEP < 2
+          // Uneven strata and cool fissures, independent of the repeating close-up maps.
+          float seams = rkNoise(vTP*vec3(.285,.068,.32)+bv*.93);
+          vec3 strata = vTP*vec3(.19,.53,.185)+seams*1.37+bv*1.04;
+          float grains = rkNoise(strata);
+          float crack = smoothstep(.45,.52,abs(seams-.5+grains*.19));
+          float grit = .57+grains*.56+seams*.34;
+          stone *= mix(1.,grit,1.-smoothstep(.7,2.,fwidth(strata.y)));
+          stone += vec3(.071,.079,.086)*smoothstep(.56,.81,grains+.19*bv)*smoothstep(-.22,.6,tN.y);
+          rockAO *= 1.-.29*crack;
+        #endif
         // salt-bleached, lichen-crusted ledges
         float up = smoothstep(0.45, 0.85, tN.y);
         float ledge = up * smoothstep(0.15, 0.4, vH) * (1.0 - smoothstep(0.85, 0.95, vH));
@@ -284,22 +361,44 @@ export function rockMaterial(sink = sinkGLSL, appear: THREE.IUniform = { value: 
         stone *= mix(1.0, 0.42, wet);
         // dark green growth right at the tide line
         stone = mix(stone, vec3(0.03, 0.045, 0.03), (1.0 - smoothstep(-0.2, 1.2, vTP.y)) * 0.6);
+        // the swell breaking on the foot of the rock: a ragged wash of foam at the waterline, riding up and down
+        float rockFoam = 0.0;
+        #if FALLBACK_STEP < 3
+        if (vTP.y < 5.0) {
+          float above = vTP.y - waveHeight(vTP.xz, uSeaTime);
+          float surgeH = 0.5 + 1.5 * (0.5 + 0.5 * sin(uSeaTime * 0.7 + dot(vTP.xz, vec2(0.05, 0.037))));
+          float fz = texture2D(tAlb, vec2((vTP.x + vTP.z) * 0.7, vTP.y * 1.6) * 0.09 + vec2(uSeaTime * 0.04, -uSeaTime * 0.12)).g;
+          float wash = smoothstep(-0.5, 0.0, above) * (1.0 - smoothstep(surgeH * 0.35, surgeH, above + fz * 0.8));
+          rockFoam = wash * smoothstep(0.3, 0.6, fz + (1.0 - abs(tN.y)) * 0.12);
+          stone = mix(stone, vec3(0.6, 0.62, 0.62), rockFoam * 0.7);
+        }
+        #endif
         diffuseColor.rgb = stone;`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
         /* glsl */ `
         float roughnessFactor = mix(clamp(arm.g * 1.05, 0.55, 1.0), 0.2, wet * 0.85);
-        roughnessFactor = mix(roughnessFactor, 0.95, grass);`,
+        roughnessFactor = mix(roughnessFactor, 0.95, grass);
+        roughnessFactor = mix(roughnessFactor, 0.9, rockFoam);`,
       )
       .replace(
         "#include <normal_fragment_maps>",
         /* glsl */ `
         {
+          if (fade < 1.) {
           vec3 nX = texture2D(tNor, uvX).xyz * 2.0 - 1.0;
           vec3 nY = texture2D(tNor, uvY).xyz * 2.0 - 1.0;
           vec3 nZ = texture2D(tNor, uvZ).xyz * 2.0 - 1.0;
-          float ns = 1.25;
+          // the relief the same way: further off only the fine bumps, then none
+          #if FALLBACK_STEP < 1
+          if (hp > 0.0 && fade < 1.0) {
+            nX.xy -= (textureLod(tNor, uvX, 6.0).xy * 2.0 - 1.0) * hp;
+            nY.xy -= (textureLod(tNor, uvY, 6.0).xy * 2.0 - 1.0) * hp;
+            nZ.xy -= (textureLod(tNor, uvZ, 6.0).xy * 2.0 - 1.0) * hp;
+          }
+          #endif
+          float ns = 1.47 * (1.0 - fade);
           nX.xy *= ns; nY.xy *= ns; nZ.xy *= ns;
           nX.x *= sgn.x; nY.x *= sgn.y; nZ.x *= -sgn.z;
           // whiteout blend onto the surface normal, per projection
@@ -308,6 +407,7 @@ export function rockMaterial(sink = sinkGLSL, appear: THREE.IUniform = { value: 
           nZ = vec3(nZ.xy + tN.xy, abs(nZ.z) * tN.z);
           vec3 wn = normalize(nX.zyx * bw.x + nY.xzy * bw.y + nZ.xyz * bw.z);
           normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
+          }
         }`,
       )
       .replace(
@@ -328,6 +428,9 @@ export function rockMaterial(sink = sinkGLSL, appear: THREE.IUniform = { value: 
   };
   // the GLSL differs by the captured sink, which the default cache key (the function text) cannot see
   mat.customProgramCacheKey = () => "rock|" + sink;
+  fallbackSteps(mat, 4, (m, step) => {
+    if (step >= 4) m.onBeforeCompile = () => {};
+  });
   return mat;
 }
 
@@ -337,7 +440,7 @@ function makeRocks(scene: THREE.Scene, island: Island) {
   const variants: { near: THREE.BufferGeometry; far: THREE.BufferGeometry; height: number; radius: number }[] = [];
   for (let i = 0; i < ROCK_VARIANTS; i++) {
     const shape = randomStack();
-    variants.push({ near: rockGeometry(shape, 72, 64), far: rockGeometry(shape, 22, 14), height: shape.height, radius: shape.radius });
+    variants.push({ near: rockGeometry(shape, 72, 64), far: rockGeometry(shape, 22, 18), height: shape.height, radius: shape.radius });
   }
 
   type Slot = Rock & { variant: number; rotY: number; s: number; sy: number; baseHeight: number; hidden: boolean };
@@ -373,6 +476,7 @@ function makeRocks(scene: THREE.Scene, island: Island) {
       const m = new THREE.InstancedMesh(g, rockMat, perVariant[i]);
       m.receiveShadow = true;
       m.frustumCulled = false;
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.count = 0;
       scene.add(m);
       return m;
@@ -382,16 +486,16 @@ function makeRocks(scene: THREE.Scene, island: Island) {
   const rockMatrix = rocks.map(() => new THREE.Matrix4());
 
   // Foam ring where each stack meets the water, riding the swell
-  const noise = new THREE.TextureLoader().load(asset("/textures/waternormals.jpg"));
-  noise.wrapS = noise.wrapT = THREE.RepeatWrapping;
+  const noise = waterNormals();
   const foamMat = new THREE.ShaderMaterial({
+    name:'seaFoam',
     transparent: true,
     depthWrite: false,
     uniforms: {
       uTime: { value: 0 },
       uWaves: waveUniform(),
       uNoise: { value: noise },
-      uColor: { value: new THREE.Color(0.86, 0.9, 0.9) },
+      uColor: { value: new THREE.Color(0.66, 0.69, 0.7) },
       uFogColor: { value: FOG_COLOR.clone() },
       uFogDensity: { value: FOG_DENSITY },
     },
@@ -400,9 +504,11 @@ function makeRocks(scene: THREE.Scene, island: Island) {
       uniform float uFogDensity;
       varying vec2 vUv;
       varying float vFog;
+      varying float vSeed;
       ${waveHeightGLSL}
       void main() {
         vUv = uv;
+        vSeed = fract(dot(instanceMatrix[3].xz, vec2(0.0137, 0.0071))) * 6.2831;
         vec4 rw = modelMatrix * instanceMatrix * vec4(position, 1.0);
         rw.y = waveHeight(rw.xz, uTime) + 0.12;
         ${sinkGLSL}
@@ -417,63 +523,88 @@ function makeRocks(scene: THREE.Scene, island: Island) {
       uniform vec3 uFogColor;
       varying vec2 vUv;
       varying float vFog;
+      varying float vSeed;
       void main() {
         vec2 c = vUv * 2.0 - 1.0;
         float r = length(c);
-        float ring = smoothstep(0.3, 0.5, r) * (1.0 - smoothstep(0.6, 1.0, r));
-        float n = texture2D(uNoise, vUv * 3.0 + vec2(uTime * 0.03, -uTime * 0.02)).r;
-        float pulse = 0.65 + 0.35 * sin(uTime * 1.3 - r * 9.0);
-        float a = ring * smoothstep(0.35, 0.75, n * pulse + 0.25) * 0.8;
+        // two drifting layers of the water texture cut it into lace
+        float n1 = texture2D(uNoise, vUv * 2.2 + vec2(uTime * 0.02, -uTime * 0.015) + vSeed).r;
+        float n2 = texture2D(uNoise, vUv * 5.7 - vec2(uTime * 0.035, uTime * 0.025)).g;
+        float n = n1 * 0.6 + n2 * 0.4;
+        // now and then the swell surges against the rock and the foam runs out, thinning as it goes
+        float surge = 0.5 + 0.5 * sin(uTime * 0.8 + vSeed - r * 6.0);
+        float reach = 0.6 + (n - 0.5) * 0.2 + surge * 0.1;
+        float band = smoothstep(0.34, 0.5, r) * (1.0 - smoothstep(reach - 0.06, reach + 0.18, r));
+        float a = band * smoothstep(0.42, 0.78, n + surge * 0.18 - (r - 0.5) * 0.7) * 0.55;
         if (a < 0.01) discard;
         gl_FragColor = vec4(mix(uColor, uFogColor, clamp(vFog, 0.0, 1.0)), a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  const foamGeo = new THREE.PlaneGeometry(1, 1, 12, 12).rotateX(-Math.PI / 2);
+  const foamGeo = new THREE.PlaneGeometry(1, 1, 10, 10).rotateX(-Math.PI / 2);
   const foam = new THREE.InstancedMesh(foamGeo, foamMat, ROCK_COUNT);
   foam.frustumCulled = false;
-  scene.add(foam);
+  const reflected = seaReflections(ROCK_COUNT,seaTime);
+  reflected.instanceMatrix = foam.instanceMatrix;
+  scene.add(foam,reflected);
 
-  const m4 = new THREE.Matrix4();
+  const foamMatrix = rocks.map(() => new THREE.Matrix4());
+  foam.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   const q = new THREE.Quaternion();
   const sv = new THREE.Vector3();
   const Y = new THREE.Vector3(0, 1, 0);
   // a stack that would stand on the island or inside a landmark is put away until it wraps elsewhere
   const place = (r: Slot, i: number) => {
     r.hidden = island.excludes(r.pos.x, r.pos.z, r.radius);
+    // Leave a clear approach to the arch and some open sea directly beyond the headland.
+    const sx = r.pos.x - island.spot.x, sz = r.pos.z - island.spot.z;
+    const ahead = sx * island.facing.x + sz * island.facing.z;
+    const lateral = sx * island.facing.z - sz * island.facing.x;
+    if (ahead > 0 && ahead < 840 && Math.abs(lateral) < ahead * .22 + r.radius) r.hidden = true;
+    const dx = sx-170*island.facing.x-20*island.facing.z, dz = sz-170*island.facing.z+20*island.facing.x;
+    const ax = Math.sin(island.startHeading), az = Math.cos(island.startHeading);
+    if (Math.abs(dx*az-dz*ax) < r.radius+52 && Math.abs(dx*ax+dz*az-220)<312) r.hidden = true;
     r.height = r.hidden ? -1e4 : r.baseHeight;
     const k = r.hidden ? 0 : 1;
     q.setFromAxisAngle(Y, r.rotY);
     rockMatrix[i].compose(r.pos, q, sv.set(r.s * k, r.sy * k, r.s * k));
-    const f = r.radius * 3.1 * k;
-    m4.compose(r.pos, q, sv.set(f, 1, f));
-    foam.setMatrixAt(i, m4);
+    if(r.damaged){ r.damaged.visible=!r.hidden; if(!r.hidden) rockMatrix[i].decompose(r.damaged.position,r.damaged.quaternion,r.damaged.scale); }
+    const f = r.radius * 3.74 * k;
+    foamMatrix[i].compose(r.pos, q, sv.set(f, r.baseHeight, f));
   };
   rocks.forEach(place);
-  foam.instanceMatrix.needsUpdate = true;
 
-  let lodTimer = 0;
-  const assignLods = (focus: THREE.Vector3) => {
+  // A single instanced mesh has a world-sized bound. Test individual stacks instead, then
+  // upload new matrices only when membership or level of detail actually changes.
+  const bounds = new THREE.Sphere();
+  const buckets = new Uint8Array(rocks.length);
+  function packVisible() {
     for (const l of lods) l.near.count = l.far.count = 0;
+    foam.count = 0;
     for (let i = 0; i < rocks.length; i++) {
-      const r = rocks[i];
-      const d = Math.hypot(r.pos.x - focus.x, r.pos.z - focus.z) - r.radius;
-      if (r.hidden) continue;
-      const l = lods[r.variant];
-      const m = d < ROCK_NEAR ? l.near : l.far;
+      if (!buckets[i]) continue;
+      if (buckets[i] & 4) foam.setMatrixAt(foam.count++, foamMatrix[i]);
+      if (rocks[i].damaged) continue;
+      const l = lods[rocks[i].variant];
+      const m = buckets[i] & 2 ? l.near : l.far;
       m.setMatrixAt(m.count++, rockMatrix[i]);
     }
+    reflected.count = foam.count;
+    reflected.visible = foam.visible = foam.count > 0;
+    foam.instanceMatrix.needsUpdate = true;
     for (const l of lods) {
-      l.near.instanceMatrix.needsUpdate = true;
-      l.far.instanceMatrix.needsUpdate = true;
+      l.near.visible = l.near.count > 0;
+      l.far.visible = l.far.count > 0;
+      if (l.near.visible) l.near.instanceMatrix.needsUpdate = true;
+      if (l.far.visible) l.far.instanceMatrix.needsUpdate = true;
     }
-  };
+  }
 
   const half = ROCK_FIELD / 2;
-  const update = (t: number, focus: THREE.Vector3) => {
+  let dirty = true;
+  const update = (t: number, focus: THREE.Vector3, view: THREE.Frustum) => {
     foamMat.uniforms.uTime.value = t;
-    let foamDirty = false;
     for (let i = 0; i < rocks.length; i++) {
       const r = rocks[i];
       let moved = island.moved;
@@ -485,15 +616,38 @@ function makeRocks(scene: THREE.Scene, island: Island) {
       else if (dz < -half) { r.pos.z += ROCK_FIELD; moved = true; }
       if (moved) {
         place(r, i);
-        foamDirty = true;
+        dirty = true;
       }
+      let code = 0;
+      if (!r.hidden) {
+        bounds.center.set(r.pos.x, r.height*.47, r.pos.z);
+        bounds.radius = r.height * .66 + r.radius * 1.5;
+        if (view.intersectsSphere(bounds)) {
+          const d = Math.hypot(r.pos.x-focus.x, r.pos.z-focus.z) - r.radius;
+          if (d < 2560) code = (d < ROCK_NEAR + (buckets[i] & 2 ? 40 : 0) ? 2 : 1) | (d < 1550 ? 4 : 0);
+        }
+      }
+      if (buckets[i] !== code) { buckets[i] = code; dirty = true; }
     }
-    if (foamDirty) foam.instanceMatrix.needsUpdate = true;
-    if (foamDirty || --lodTimer <= 0) {
-      lodTimer = 20;
-      assignLods(focus);
-    }
+    if (dirty) packVisible();
+    dirty = false;
   };
 
-  return { rocks: rocks as Rock[], update };
+  function damage(at:THREE.Vector3,power:number,rock?:Rock) {
+    if(!rock) {excavate(at,power);return;}
+    const i=rocks.indexOf(rock as Slot);
+    if(i<0) return;
+    if(!rock.damaged) {
+      const m=new THREE.Mesh(variants[rocks[i].variant].near,rockMat);
+      rockMatrix[i].decompose(m.position,m.quaternion,m.scale);
+      m.receiveShadow=true;scene.add(m);rock.damaged=m;dirty=true;
+    }
+    dent(rock.damaged,at,power,true);
+  }
+  function resetDamage(){
+    restoreTerrain();
+    for(const r of rocks) {r.damaged?.removeFromParent();delete r.damaged;}
+    dirty=true;
+  }
+  return { rocks: rocks as Rock[], update, damage, resetDamage };
 }

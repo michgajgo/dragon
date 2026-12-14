@@ -19,22 +19,85 @@ export const waveHeightGLSL = /* glsl */ `
 uniform vec4 uWaves[${WAVES.length}];
 float waveHeight(vec2 p, float t) {
   float y = 0.0;
+  float dist = length(p-cameraPosition.xz);
   for (int i = 0; i < ${WAVES.length}; i++) {
     vec4 w = uWaves[i];
+    // Match the ocean mesh's distance fade. Otherwise distant reflections and foam
+    // regularly sink below the surface when the corresponding swell is already flat.
+    float steep = w.z * (1. - smoothstep(w.w*3.,w.w*7.,dist));
+    if (steep<=0.) continue;
     float k = 6.28318 / w.w;
     float c = sqrt(9.8 / k);
-    y += (w.z / k) * sin(k * (dot(normalize(w.xy), p) - c * t));
+    y += (steep / k) * sin(k * (dot(normalize(w.xy), p) - c * t));
   }
   return y;
 }
 `;
 export const waveUniform = () => ({ value: WAVES.map((w) => new THREE.Vector4(...w)) });
 
+let waterMap: THREE.Texture | undefined;
+export function waterNormals() {
+  if (!waterMap) {
+    waterMap = new THREE.TextureLoader().load(asset('/textures/waternormals.jpg'));
+    waterMap.wrapS = waterMap.wrapT = THREE.RepeatWrapping;
+    waterMap.anisotropy = 4;
+  }
+  return waterMap;
+}
+
+/** The water below a stack reflects less sky. A narrow ribbon lying on the moving surface
+ * breaks that shadow into ripples, without rendering the scene again in a mirrored camera. */
+export function seaReflections(count:number, time: {value:number}) {
+  const material = new THREE.ShaderMaterial({
+    name:'reflections', depthWrite:false, transparent:true, side:THREE.DoubleSide, forceSinglePass:true,
+    uniforms:{uTime:time, uWaves:waveUniform(), uNoise:{value:waterNormals()}},
+    vertexShader: /* glsl */ `
+      ${waveHeightGLSL}
+      uniform float uTime;
+      varying vec2 vUv, vPos;
+      varying float vFade;
+      void main() {
+        vec2 base = (modelMatrix * instanceMatrix[3]).xz;
+        float width = length(instanceMatrix[0].xyz), h = instanceMatrix[1].y;
+        vec2 eye = cameraPosition.xz - base;
+        float d = max(.1,length(eye));
+        vec2 forward = eye / d;
+        float extent = min(d*h/(max(cameraPosition.y,3.)+h), h*2.6 + width*.35);
+        vUv = uv;
+        vPos = base + forward*(uv.y*extent-width*.05) + vec2(-forward.y,forward.x)*position.x*width;
+        vFade = smoothstep(width*.2,width*.54,d)*(1.-smoothstep(760.,1550.,d));
+        vec3 world = vec3(vPos.x, waveHeight(vPos,uTime)+.16, vPos.y);
+        gl_Position = projectionMatrix * viewMatrix * vec4(world,1.);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uNoise;
+      uniform float uTime;
+      varying vec2 vUv,vPos;
+      varying float vFade;
+      void main() {
+        vec2 ripple = texture2D(uNoise,vPos/45. + vec2(.012,-.017)*uTime).rg - .5;
+        float streak = texture2D(uNoise,vPos/18.-vec2(.022,.029)*uTime).g;
+        float k = vUv.y;
+        float x = abs(vUv.x - .5 + ripple.x*(.44+.7*k) + (streak-.5)*.35);
+        float a = (1.-smoothstep(.11,.38,x+k*.078))*(1.-smoothstep(.04,.98,k));
+        a *= smoothstep(0.,.055,k)*vFade * clamp(.42+ripple.y*1.9+(streak-.5)*1.45,0.,.8);
+        if(a<.008) discard;
+        gl_FragColor = vec4(.029,.045,.055,a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1,6,18),material,count);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1;
+  return mesh;
+}
+
 function polarGrid(rings: number, segments: number, minR: number, maxR: number) {
   const pos: number[] = [0, 0, 0];
   const idx: number[] = [];
   for (let i = 0; i < rings; i++) {
-    const r = minR * Math.pow(maxR / minR, i / (rings - 1));
+    const r = minR * (Math.pow(1 + maxR / minR, (i+1) / rings)-1);
     for (let s = 0; s < segments; s++) {
       const a = (s / segments) * Math.PI * 2;
       pos.push(Math.cos(a) * r, 0, Math.sin(a) * r);
@@ -64,6 +127,7 @@ varying vec3 vWorld;
 varying vec3 vNormal;
 varying float vHeight;
 varying float vDist;
+varying float vCompression;
 
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
@@ -94,6 +158,7 @@ void main() {
   vWorld = wp.xyz;
   vNormal = normalize(cross(binormal, tangent));
   vHeight = offset.y;
+  vCompression = 1. - tangent.x*binormal.z + tangent.z*binormal.x;
   vDist = dist;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
@@ -112,20 +177,25 @@ varying vec3 vWorld;
 varying vec3 vNormal;
 varying float vHeight;
 varying float vDist;
+varying float vCompression;
 
-vec3 detail(vec2 uv, float t) {
+vec3 detail(vec2 uv, float t, float dist) {
   vec3 n0 = texture2D(uNormals, uv / 31.0 + vec2(t / 41.0, t / 57.0)).rgb;
-  vec3 n1 = texture2D(uNormals, uv / 13.0 - vec2(t / 37.0, -t / 29.0)).rgb;
+  vec3 n1 = texture2D(uNormals, mat2(.8,.6,-.6,.8)*uv / 13.0 - vec2(t / 37.0, -t / 29.0)).rgb;
   vec3 n2 = texture2D(uNormals, uv / 97.0 + vec2(-t / 160.0, t / 140.0)).rgb;
   vec3 n3 = texture2D(uNormals, uv / 5.3 + vec2(t / 19.0, t / 23.0)).rgb;
-  vec3 n = (n0 + n1 + n2 + n3) * 0.5 - 1.0;
+  // close by, a fine chop breaks the reflections into sparkle; without it the swell looks glossy, like oil
+  float fine = 1.0 - smoothstep(20.0, 140.0, dist);
+  vec3 n4 = texture2D(uNormals, uv / 1.7 + vec2(-t / 6.0, t / 7.5)).rgb;
+  // the broad layer only a little: on its own it rolls the light into slow swirls that look oily
+  vec3 n = (n0 + n1 + n2 * 0.35 + n3 * 1.15 + n4 * fine) / (3.5 + fine) * 2.0 - 1.0;
   return n.xzy;
 }
 
 void main() {
   vec3 V = normalize(cameraPosition - vWorld);
-  vec3 d = detail(vWorld.xz, uTime);
-  float detailAmt = mix(0.85, 0.3, smoothstep(30.0, 2500.0, vDist));
+  vec3 d = detail(vWorld.xz, uTime, vDist);
+  float detailAmt = mix(1.04, 0.29, smoothstep(26.0, 1500.0, vDist));
   vec3 N = normalize(vNormal + vec3(d.x, 0.0, d.z) * detailAmt);
   if (dot(N, V) < 0.02) N = normalize(N + V * (0.02 - dot(N, V)));
 
@@ -133,34 +203,43 @@ void main() {
   vec3 R = reflect(-V, N);
   R.y = max(R.y, 0.015);
   vec3 sky = textureCube(uSky, R).rgb;
+  // up close the facets mirror a softer, greyer sky: full-strength sunset colours in every ripple read as an oil film
+  sky = mix(vec3(dot(sky, vec3(0.3, 0.55, 0.15))), sky, mix(0.6, 1.0, smoothstep(60.0, 900.0, vDist)));
 
   float cosV = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+  float fresnel = 0.025 + 0.9 * pow(1.0 - cosV, 5.0);
   fresnel = mix(fresnel, 0.6, smoothstep(2500.0, 7000.0, vDist));
 
   // body colour: ambient from the sky above plus light scattered through the wave
   vec3 ambient = textureCube(uSky, vec3(0.0, 1.0, 0.0)).rgb;
-  float diffuse = max(dot(N, L), 0.0) * 0.35 + 0.65;
-  vec3 body = uDeep * diffuse * (0.35 + 0.65 * ambient);
-  float crest = clamp(vHeight * 0.45 + 0.35, 0.0, 1.0);
+  float diffuse = max(dot(N, L), 0.0) * 0.3 + 0.7;
+  vec3 body = uDeep * diffuse * (0.5 + 0.8 * ambient);
+  // the crests glow a little more than the troughs, without the troughs going black
+  float crest = clamp(vHeight * 0.18 + 0.55, 0.3, 1.0);
   float through = pow(max(dot(V, -L + N * 0.6), 0.0), 3.0) * crest;
   float side = pow(1.0 - cosV, 2.0) * crest;
-  body += uScatter * uSunColor * (through * 0.9 + side * 0.25);
+  body += uScatter * uSunColor * (through * .67 + side * .23);
+  body += vec3(.004,.079,.064)*smoothstep(.04,.39,vCompression) * (.4+through);
 
   vec3 col = mix(body, sky, fresnel);
 
   // sun: tight core plus broad glitter
   vec3 H = normalize(L + V);
   float nh = max(dot(N, H), 0.0);
-  float spec = pow(nh, 900.0) * 14.0 + pow(nh, 120.0) * 0.9;
+  float spec = pow(nh, 1240.) * 13. + pow(nh, 184.) * .72;
   col += uSunColor * spec * (1.0 - smoothstep(3000.0, 9000.0, vDist) * 0.5);
 
   // foam on the steep crests
-  float fn0 = texture2D(uNormals, vWorld.xz / 7.0 + vec2(uTime * 0.02, -uTime * 0.015)).r;
-  float fn1 = texture2D(uNormals, vWorld.xz / 2.3 - vec2(uTime * 0.03)).g;
-  float foamMask = smoothstep(1.7, 2.5, vHeight + fn0 * 0.6);
-  float foam = foamMask * smoothstep(0.55, 0.8, fn1 * 0.6 + fn0 * 0.4 + foamMask * 0.25) * (1.0 - smoothstep(120.0, 600.0, vDist));
-  col = mix(col, vec3(0.86, 0.91, 0.92) * (0.5 + 0.5 * ambient), foam * 0.8);
+  if (vDist < 360.) {
+    float fn0 = texture2D(uNormals, vWorld.xz / 7.0 + vec2(uTime * 0.02, -uTime * 0.015)).r;
+    float fn1 = texture2D(uNormals, vWorld.xz / 2.3 - vec2(uTime * 0.03)).g;
+    // sparse whitecaps, torn into lace and thin at the edges rather than solid white patches
+    float fn2 = texture2D(uNormals, vWorld.xz / 0.9 + vec2(uTime * 0.05, uTime * 0.035)).b;
+    float foamMask = smoothstep(.27,.51,vCompression+.056*vHeight+(fn0-.5)*.47);
+    float lace = fn1*.45+fn0*.36+fn2*.19+foamMask*.11;
+    float foam = foamMask * smoothstep(.58,.79,lace) * (1.0-smoothstep(95.,360.,vDist));
+    col = mix(col, vec3(.82,.9,.93) * (.63+.6*ambient), foam*.8);
+  }
 
   // haze into the horizon colour behind the surface
   vec3 hz = textureCube(uSky, normalize(vec3(-V.x, 0.02, -V.z))).rgb;
@@ -174,11 +253,10 @@ void main() {
 `;
 
 export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
-  const normals = new THREE.TextureLoader().load(asset("/textures/waternormals.jpg"));
-  normals.wrapS = normals.wrapT = THREE.RepeatWrapping;
-  normals.anisotropy = 8;
+  const normals = waterNormals();
 
   const material = new THREE.ShaderMaterial({
+    name:'ocean',
     vertexShader: vertex,
     fragmentShader: fragment,
     uniforms: {
@@ -187,13 +265,13 @@ export function createOcean(skyCube: THREE.CubeTexture, sunDir: THREE.Vector3) {
       uNormals: { value: normals },
       uSky: { value: skyCube },
       uSunDir: { value: sunDir.clone() },
-      uSunColor: { value: new THREE.Color(1.0, 0.6, 0.34).multiplyScalar(2.0) },
-      uDeep: { value: new THREE.Color(0x061c28) },
-      uScatter: { value: new THREE.Color(0x1d5f68) },
+      uSunColor: { value: new THREE.Color(1.0, 0.73, 0.34).multiplyScalar(2.0) },
+      uDeep: { value: new THREE.Color(0x113e54) },
+      uScatter: { value: new THREE.Color(0x257480) },
       uFogDensity: { value: 0.00016 },
     },
   });
-  const mesh = new THREE.Mesh(polarGrid(280, 256, 0.6, 14000), material);
+  const mesh = new THREE.Mesh(polarGrid(194, 208, 5.4, 14000), material);
   mesh.frustumCulled = false;
   mesh.receiveShadow = false;
 

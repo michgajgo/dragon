@@ -27,7 +27,7 @@ export class Sound {
   // the theme tune, looping; it runs past the compressor so explosions do not pump it
   private music: HTMLAudioElement;
   private musicGain: GainNode;
-  private musicOn = true;
+  private musicOn = false;
   private musicLevel = 0.5;
 
   constructor() {
@@ -113,13 +113,12 @@ export class Sound {
     if (on) this.playMusic();
     else {
       this.musicGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.15);
-      setTimeout(() => {
-        if (!this.musicOn) this.music.pause();
-      }, 500);
+      this.music.pause();
+      this.music.currentTime = 0;
     }
   }
 
-  /** Louder on the title screen, softer in flight so the wind and the shots come through. */
+  /** Mix below the wind and wing beats. */
   setMusicLevel(v: number) {
     this.musicLevel = v;
     if (this.musicOn && !this.muted) this.musicGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.8);
@@ -207,10 +206,12 @@ export class Sound {
 
   /** Put the ears where the camera is, facing where it looks. */
   listen(camera: THREE.Camera) {
+    if (!this.running) return;
     const l = this.ctx.listener;
     camera.getWorldDirection(_f);
     _u.set(0, 1, 0).applyQuaternion(camera.quaternion);
     const p = camera.position;
+    if(!Number.isFinite(p.lengthSq()+_f.lengthSq()+_u.lengthSq()))return;
     if (l.positionX) {
       const t = this.ctx.currentTime;
       l.positionX.setValueAtTime(p.x, t);
@@ -536,6 +537,28 @@ export class Sound {
       bodyOut.disconnect();
       g.disconnect();
     }, 2600);
+  }
+
+  /** A pair of paws landing nearly together, distinct from the walker's lighter footfalls. */
+  paw(at: THREE.Vector3, gait: number) {
+    if (!this.running || this.muted) return;
+    const p = this.shot(at, 4.8);
+    const k = .55 + gait * .45;
+    this.noiseBurst(p, 'lowpass', 470, 90, .012, .24, .32 * k);
+    this.tone(p, 'sine', 103 + Math.random() * 14, 49, .2, .085 * k);
+    this.noiseBurst(p, 'bandpass', 1150, 560, .008, .13, .14 * k, .9, .06);
+    setTimeout(() => p.disconnect(), 520);
+  }
+
+  /** A footstep on turf and stone: a soft heel thump and a little crunch, harder at a run or landing a jump. */
+  step(at: THREE.Vector3, strength = 0.5) {
+    if (!this.running) return;
+    const k = Math.min(1.4, Math.max(0.15, strength));
+    const p = this.shot(at, 2.5);
+    this.noiseBurst(p, "lowpass", 420 + k * 160, 110, 0.004, 0.08 + k * 0.06, 0.2 + k * 0.28);
+    const f = 1900 + Math.random() * 1100;
+    this.noiseBurst(p, "bandpass", f, f * 0.7, 0.002, 0.04 + k * 0.04, 0.05 + k * 0.09, 1.4, 0.01);
+    setTimeout(() => p.disconnect(), 700);
   }
 
   /** Grazing a cliff: claws and scales grinding along the stone, with grit falling away. */
