@@ -19,6 +19,7 @@ export class Controls {
   onTilt: () => void = () => {};
   /** Off on the title screen and while paused. */
   enabled = false;
+  titleView = false;
   /** On foot: the joystick is always on screen and it walks instead of steering. */
   walking = false;
   /** walking direction, each -1..1: x to the right of the view, y away from it */
@@ -52,6 +53,7 @@ export class Controls {
   constructor(private canvas: HTMLElement) {
     window.addEventListener("keydown", (e) => {
       this.keys.add(e.code);
+      if (this.titleView && e.code === 'KeyC') this.resetView();
       if (!this.enabled) return;
       if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
       if (e.code === "KeyC") this.resetView();
@@ -68,7 +70,7 @@ export class Controls {
       "wheel",
       (e) => {
         e.preventDefault();
-        if (!this.enabled) return;
+        if (!this.enabled && !this.titleView) return;
         this.zoom = clamp(this.zoom * Math.exp(e.deltaY * 0.0012), 0.45, 2.6);
         this.lastLook = performance.now();
       },
@@ -99,7 +101,7 @@ export class Controls {
 
   // ---------- camera drag ----------
   private onDown = (e: PointerEvent) => {
-    if (!this.enabled) return;
+    if (!this.enabled && !this.titleView) return;
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() });
     this.canvas.setPointerCapture(e.pointerId);
     this.pinch = 0;
@@ -411,7 +413,7 @@ export class Controls {
     this.pitch += (p - this.pitch) * (1-Math.exp(-dt*response));
 
     // the view drifts back behind the dragon a few seconds after you let go
-    if (!this.looking && performance.now() - this.lastLook > LOOK_HOLD_MS) {
+    if (!this.titleView && !this.looking && performance.now() - this.lastLook > LOOK_HOLD_MS) {
       const d = Math.exp(-dt * 1.4);
       this.orbitYaw *= d;
       this.orbitPitch *= d;

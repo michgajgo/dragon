@@ -79,10 +79,10 @@ export function seaReflections(count:number, time: {value:number}) {
         float streak = texture2D(uNoise,vPos/18.-vec2(.022,.029)*uTime).g;
         float k = vUv.y;
         float x = abs(vUv.x - .5 + ripple.x*(.44+.7*k) + (streak-.5)*.35);
-        float a = (1.-smoothstep(.11,.38,x+k*.078))*(1.-smoothstep(.04,.98,k));
-        a *= smoothstep(0.,.055,k)*vFade * clamp(.42+ripple.y*1.9+(streak-.5)*1.45,0.,.8);
+        float a = (1.-smoothstep(.14,.41,x+k*.09))*(1.-smoothstep(.17,1.,k));
+        a *= smoothstep(0.,.035,k)*vFade * clamp(.56+ripple.y*1.9+(streak-.5)*1.45,0.,.84);
         if(a<.008) discard;
-        gl_FragColor = vec4(.029,.045,.055,a);
+        gl_FragColor = vec4(mix(vec3(.047,.031,.044),vec3(.058,.087,.105),k),a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -207,7 +207,7 @@ void main() {
   sky = mix(vec3(dot(sky, vec3(0.3, 0.55, 0.15))), sky, mix(0.6, 1.0, smoothstep(60.0, 900.0, vDist)));
 
   float cosV = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.025 + 0.9 * pow(1.0 - cosV, 5.0);
+  float fresnel = 0.037 + 0.91 * pow(1.0 - cosV, 3.85);
   fresnel = mix(fresnel, 0.6, smoothstep(2500.0, 7000.0, vDist));
 
   // body colour: ambient from the sky above plus light scattered through the wave

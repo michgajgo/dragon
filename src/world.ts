@@ -63,7 +63,19 @@ export function createWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): 
 
   scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
 
-  const clouds = createClouds(sun, 12000, sunset.hazeGLSL);
+  // Bake the distant clouds once, rather than render a second world every frame.
+  const clouds = createClouds(sun, 12000, sunset.hazeGLSL, () => {
+    const panorama = new THREE.Scene();
+    const dome = sky.clone();
+    dome.position.set(0,0,0);
+    const layer = clouds.clone();
+    layer.material = clouds.material;
+    panorama.add(dome,layer);
+    const capture = new THREE.CubeCamera(1, 26000, cubeRT);
+    capture.position.copy(home.spot);
+    dome.position.copy(home.spot);
+    capture.update(renderer, panorama);
+  });
   scene.add(clouds);
 
   const islandSink = sinkCode(ISLAND_SINK.start, ISLAND_SINK.k);
